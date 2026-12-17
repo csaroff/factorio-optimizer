@@ -1,1 +1,66 @@
 //! Apple Metal compute acceleration and CPU parity verification.
+//!
+//! The crate provides a GPU evaluator for batches of free-form Factorio layouts
+//! ([`MetalEvaluator`]) together with an exact scalar reference
+//! ([`evaluate_cpu`]) that runs on the very same packed buffers, so the GPU can
+//! be differentially verified against it.
+//!
+//! The whole pipeline is buffer-driven and stateless:
+//!
+//! * [`types::CandidateBatch`] flattens layouts into fixed-slot arrays of
+//!   `#[repr(C)]`, `bytemuck::Pod` structs (candidate header, packed machine,
+//!   beacon, substation, roboport).
+//! * `shaders/eval_batch.metal` evaluates one candidate per threadgroup, with
+//!   the prelude generated from the Rust constants by [`shader`].
+//! * `src/metal_bridge.m` compiles that shader at runtime
+//!   (`newLibraryWithSource:`) and dispatches it through a single
+//!   `MTLResourceStorageModeShared` buffer set - unified memory, zero copy.
+//! * [`evaluate_cpu`] recomputes every score with plain scalar code, which is
+//!   what the parity suite in `src/tests.rs` compares against.
+//!
+//! Per candidate the evaluator reports exact entity-pair collisions, internal
+//! substation power coverage (external power never counts), roboport logistic
+//! zone separation across the 2x2 tiling, beacon influence with Factorio's
+//! `1/sqrt(n)` diminishing returns, and the resulting machine power / weighted
+//! speed aggregates.
+
+pub mod cpu_ref;
+pub mod shader;
+pub mod types;
+
+#[cfg(target_os = "macos")]
+pub mod metal;
+
+pub use cpu_ref::{evaluate_candidate, evaluate_cpu};
+
+#[cfg(target_os = "macos")]
+pub use metal::MetalEvaluator;
+
+pub use types::{
+    BeaconBonuses, CandidateBatch, CandidateHeader, CandidateLayout, EntityKind, GpuScore,
+    MachineStats, PackedBeacon, PackedEntity, PackedRoboport, PackedSubstation, Rect,
+};
+
+/// Errors raised while building or evaluating a batch.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// A layout exceeds one of the kernel's fixed per-candidate capacities.
+    #[error("layout capacity exceeded: {what} = {got} > {max}")]
+    Capacity {
+        what: &'static str,
+        got: usize,
+        max: usize,
+    },
+    /// A layout is larger than the kernel can address.
+    #[error("layout bounds {width}x{height} exceed the {max}x{max} kernel limit")]
+    Bounds { width: u32, height: u32, max: u32 },
+    /// The Metal bridge reported a failure.
+    #[error("Metal bridge error: {0}")]
+    Metal(String),
+}
+
+/// Convenience alias for crate results.
+pub type Result<T> = std::result::Result<T, Error>;
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests;
