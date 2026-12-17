@@ -23,18 +23,35 @@
 //! zone separation across the 2x2 tiling, beacon influence with Factorio's
 //! `1/sqrt(n)` diminishing returns, and the resulting machine power / weighted
 //! speed aggregates.
+//!
+//! For optimization over one fixed factory, [`proposals`] adds a shared-base
+//! evaluator: the base state ([`proposals::CompiledGpuBase`]) is uploaded once
+//! and 16-byte mutations ([`proposals::Proposal`]) - recipe swaps, beacon module
+//! edits, machine module swaps - are scored one thread per proposal by
+//! `shaders/eval_proposals.metal`, with
+//! [`proposals::cpu_eval_proposals`] as the exact scalar reference.
 
 pub mod cpu_ref;
+pub mod proposals;
 pub mod shader;
 pub mod types;
 
 #[cfg(target_os = "macos")]
 pub mod metal;
+#[cfg(target_os = "macos")]
+pub mod metal_proposals;
 
 pub use cpu_ref::{evaluate_candidate, evaluate_cpu};
 
 #[cfg(target_os = "macos")]
 pub use metal::MetalEvaluator;
+#[cfg(target_os = "macos")]
+pub use metal_proposals::MetalProposalEvaluator;
+
+pub use proposals::{
+    cpu_eval_proposal, cpu_eval_proposals, BaseBeaconSpec, BaseBuilder, BaseHeader, BaseMachine,
+    BaseMachineSpec, BaseRecipe, BeaconLookup, CompiledGpuBase, Proposal, ProposalScore,
+};
 
 pub use types::{
     BeaconBonuses, CandidateBatch, CandidateHeader, CandidateLayout, EntityKind, GpuScore,

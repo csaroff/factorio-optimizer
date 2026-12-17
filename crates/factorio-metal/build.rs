@@ -8,6 +8,7 @@ fn main() {
     println!("cargo:rerun-if-changed=src/metal_bridge.m");
     println!("cargo:rerun-if-changed=src/metal_bridge.h");
     println!("cargo:rerun-if-changed=shaders/eval_batch.metal");
+    println!("cargo:rerun-if-changed=shaders/eval_proposals.metal");
 
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     if target_os != "macos" {

@@ -46,6 +46,46 @@ int32_t fopt_metal_eval(FoptMetalContext *ctx,
 
 void fopt_metal_error_free(char *error);
 
+// ---------------------------------------------------------------------------
+// Shared-base proposal evaluator
+//
+// One context owns the compiled `eval_proposals` pipeline and every persistent
+// unified-memory buffer: the base state is uploaded once at creation and each
+// `fopt_proposal_eval` call only memcpys the proposal array in, dispatches one
+// thread per proposal and memcpys the scores out. No buffer is allocated per
+// dispatch.
+// ---------------------------------------------------------------------------
+
+typedef struct FoptProposalContext FoptProposalContext;
+
+// `max_proposals` fixes the size of the reusable proposal / score buffers.
+FoptProposalContext *fopt_proposal_context_create(
+    const char *shader_source,
+    const void *header, size_t header_bytes,
+    const void *recipes, size_t recipes_bytes,
+    const void *machines, size_t machines_bytes,
+    const void *beacon_offsets, size_t beacon_offsets_bytes,
+    const void *beacon_machines, size_t beacon_machines_bytes,
+    const void *beacon_lookup, size_t beacon_lookup_bytes,
+    const void *base_ratio, size_t base_ratio_bytes,
+    const void *scale, size_t scale_bytes,
+    const void *order, size_t order_bytes,
+    uint32_t max_proposals,
+    char **out_error);
+
+int32_t fopt_proposal_eval(FoptProposalContext *ctx,
+                           uint32_t proposal_count,
+                           const void *proposals, size_t proposals_bytes,
+                           void *scores, size_t scores_bytes,
+                           uint32_t threads_per_group,
+                           char **out_error);
+
+void fopt_proposal_context_destroy(FoptProposalContext *ctx);
+
+const char *fopt_proposal_device_name(const FoptProposalContext *ctx);
+
+uint32_t fopt_proposal_max_threads_per_group(const FoptProposalContext *ctx);
+
 #ifdef __cplusplus
 }
 #endif
