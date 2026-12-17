@@ -1,0 +1,22 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Factorio raw runtime / caches (keep compact compiled catalog.json tracked)
+data/raw/
+harness/runtime/
+harness/saves/
+harness/results/
+*.zip
+*.log
+
+# OS / Editor
+.DS_Store
+.vscode/
+.idea/

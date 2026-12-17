@@ -1,0 +1,10 @@
+[project]
+name = "factorio-optimizations"
+version = "0.1.0"
+description = "GPU-accelerated Factorio 2.1 factory synthesis and optimization engine"
+requires-python = ">=3.12"
+dependencies = []
+
+[project.optional-dependencies]
+viz = ["numpy", "matplotlib", "plotly", "pillow", "scipy"]
+dev = ["pytest"]

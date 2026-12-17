@@ -1,0 +1,16 @@
+[package]
+name = "factorio-opt"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+factorio-data = { path = "../factorio-data" }
+factorio-layout = { path = "../factorio-layout" }
+factorio-eval = { path = "../factorio-eval" }
+factorio-metal = { path = "../factorio-metal" }
+serde.workspace = true
+serde_json.workspace = true
+rand.workspace = true
+rand_chacha.workspace = true
+rayon.workspace = true
+thiserror.workspace = true

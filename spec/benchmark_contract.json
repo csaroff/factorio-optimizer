@@ -1,0 +1,135 @@
+{
+  "schema_version": 1,
+  "factorio_version": "2.1.25",
+  "factorio_binary": "/Users/csaroff/Library/Application Support/Steam/steamapps/common/Factorio/factorio.app/Contents/MacOS/factorio",
+  "mods_policy": {
+    "base_only": true,
+    "disabled_official_mods": ["space-age", "quality", "elevated-rails", "recycler"],
+    "custom_benchmark_mod": "factorio-opt-bench"
+  },
+  "inputs": {
+    "train_1_2": [
+      "iron-plate",
+      "copper-plate",
+      "steel-plate",
+      "coal",
+      "stone",
+      "space-science-pack"
+    ],
+    "pipe": [
+      "crude-oil",
+      "water"
+    ]
+  },
+  "outputs": {
+    "produced_science_packs": [
+      "automation-science-pack",
+      "logistic-science-pack",
+      "military-science-pack",
+      "chemical-science-pack",
+      "production-science-pack",
+      "utility-science-pack"
+    ],
+    "consumed_science_packs": [
+      "automation-science-pack",
+      "logistic-science-pack",
+      "military-science-pack",
+      "chemical-science-pack",
+      "production-science-pack",
+      "utility-science-pack",
+      "space-science-pack"
+    ],
+    "benchmark_technology": {
+      "name": "factorio-opt-benchmark-tech",
+      "unit_time_seconds": 60.0,
+      "ingredients_per_unit": 1,
+      "count_formula": "1000000"
+    }
+  },
+  "technology_constraints": {
+    "quality": "normal",
+    "max_module_tier": 2,
+    "mandatory_prod2_in_eligible_machines_and_labs": true,
+    "allowed_modules": [
+      "productivity-module-2",
+      "speed-module-2",
+      "efficiency-module-2"
+    ],
+    "allowed_production_entities": [
+      "assembling-machine-3",
+      "electric-furnace",
+      "chemical-plant",
+      "oil-refinery",
+      "lab",
+      "beacon"
+    ],
+    "allowed_power_entities": [
+      "substation"
+    ],
+    "allowed_transport_entities": [
+      "roboport",
+      "logistic-robot",
+      "passive-provider-chest",
+      "active-provider-chest",
+      "requester-chest",
+      "buffer-chest",
+      "storage-chest",
+      "steel-chest",
+      "iron-chest",
+      "wooden-chest",
+      "inserter",
+      "fast-inserter",
+      "long-handed-inserter",
+      "bulk-inserter",
+      "transport-belt",
+      "fast-transport-belt",
+      "express-transport-belt",
+      "underground-belt",
+      "fast-underground-belt",
+      "express-underground-belt",
+      "splitter",
+      "fast-splitter",
+      "express-splitter",
+      "pipe",
+      "pipe-to-ground",
+      "pump",
+      "storage-tank",
+      "straight-rail",
+      "curved-rail-a",
+      "curved-rail-b",
+      "half-diagonal-rail",
+      "train-stop",
+      "rail-signal",
+      "rail-chain-signal",
+      "locomotive",
+      "cargo-wagon",
+      "arithmetic-combinator",
+      "decider-combinator",
+      "constant-combinator",
+      "selector-combinator"
+    ],
+    "research_bonuses": {
+      "laboratory-speed": 6,
+      "inserter-capacity-bonus": 7,
+      "worker-robots-storage": 3,
+      "worker-robots-speed": 5,
+      "braking-force": 7,
+      "laboratory-productivity": 0
+    }
+  },
+  "stampability": {
+    "rectangular_footprint": true,
+    "rail_grid_alignment": 2,
+    "min_logistic_zone_gap_tiles_between_adjacent_stamps": 1,
+    "construction_zone_overlap_allowed": true,
+    "internal_substation_coverage_required": true,
+    "external_power_cannot_supply_stamp_machines": true,
+    "validation_tiling": [2, 2],
+    "area_definition": "full_stamp_rectangle_width_times_height"
+  },
+  "objectives": [
+    "spm_per_1000_tiles",
+    "spm_per_gw",
+    "spm_per_incremental_ms"
+  ]
+}

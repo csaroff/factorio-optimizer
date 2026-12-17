@@ -1,0 +1,25 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/factorio-data",
+    "crates/factorio-layout",
+    "crates/factorio-eval",
+    "crates/factorio-metal",
+    "crates/factorio-opt",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+
+[workspace.dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "1.0"
+anyhow = "1.0"
+flate2 = "1.0"
+base64 = "0.22"
+rand = "0.8"
+rand_chacha = "0.3"
+rayon = "1.10"
+bytemuck = { version = "1.18", features = ["derive"] }

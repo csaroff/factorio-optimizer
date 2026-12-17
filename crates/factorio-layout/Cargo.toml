@@ -1,0 +1,10 @@
+[package]
+name = "factorio-layout"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+factorio-data = { path = "../factorio-data" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

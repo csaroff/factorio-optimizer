@@ -1,0 +1,11 @@
+[package]
+name = "factorio-metal"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+factorio-data = { path = "../factorio-data" }
+factorio-layout = { path = "../factorio-layout" }
+factorio-eval = { path = "../factorio-eval" }
+bytemuck.workspace = true
+thiserror.workspace = true

@@ -1,0 +1,12 @@
+[package]
+name = "factorio-eval"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+factorio-data = { path = "../factorio-data" }
+factorio-layout = { path = "../factorio-layout" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+rayon.workspace = true
