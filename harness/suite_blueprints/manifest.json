@@ -1,0 +1,695 @@
+{
+  "version": 2,
+  "suite": "fopt-p1-benchsuite-v2",
+  "contract": "spec/benchmark_contract.json",
+  "factorio_version": "2.1.25",
+  "factorio_binary": "harness/runtime/factorio/factorio",
+  "cases": [
+    {
+      "id": "01_lab_unbeaconed",
+      "split": "calibration",
+      "width": 36,
+      "height": 36,
+      "expected_bottleneck": "prod2 lab speed / calibration",
+      "description": "4 labs with 2x Prod 2, science fed directly.",
+      "key_metric": "automation-science-pack",
+      "blueprint": "0eNrtlt9ugyAUh9/lXOOi+Getr7I0BinZyAScQjNjfPcd7LYuXTe7LF6VK+EIv4+g+XJGqBsn2k5qC+UI0goF5ZcagYbVosFanFQ4rJyuBeNGiz2+O4iul0ZDmRd0m223eZrRJE0oAaGttFL0UD6Mx8lQaadq0UGZENBMCczEQExpTY9rfcwIr1Bu7nICw/ycyHyiY4rc+wXvO9vO7B238oDBkcJxIyKKWS+ONVjCFdp0ijVwisAEXUl9wNOYbjhGnmYpgd4y/gxlTIAb5++DTrtpImdk5qxRzJ836rkUmouo9fv+waaX2HF8id6YR9lbyVdgJ0tsJRHBumEFNl1i8yehJGfNCux0if3xr63yxbMlurP+2te49HwJ3SNLrAAuzsE7jz6zBP20RO9q3Dgb4pssilkVxXQhIP1dM7QIngmeCZ65dc9kV3mGZj+LJr+un/HCCaIJogmiuU3RFH9oaGh2STT3V3Y0wTTBNME0t2uazV9aGq8azHkDWiklwA==",
+      "config": {
+        "grid": [
+          1,
+          1
+        ],
+        "stamp_width": 36,
+        "stamp_height": 36,
+        "warmup_ticks": 1200,
+        "measure_ticks": 3600
+      },
+      "metrics": {
+        "measured_spm": 12,
+        "measured_mw": 0.528,
+        "ups_ms": 0.0,
+        "bottleneck": "prod2 lab speed / calibration"
+      }
+    },
+    {
+      "id": "02_lab_1beacon",
+      "split": "calibration",
+      "width": 36,
+      "height": 36,
+      "expected_bottleneck": "one speed-2 beacon per lab",
+      "description": "Same 4 labs plus 1 2x Speed 2 beacon per lab.",
+      "key_metric": "automation-science-pack",
+      "blueprint": "0eNrtlu1ugyAUhu+F33QR/Fj1VpbGICUbmaITbGaM976D3drFuWqzmDUpfxQQ3gfRPDkdyvJGVLVUBiUdkkYUKPk2hlHOMpHDmEdTaKYkE4yXCh4cRK0ltJIwonEQx6EfUOITipFQRhopNEqeumOnTVVTZKJGCcFIsUJAIKRBSlVqmGtjOvSOku1DiFE73Hs8bOeYIvd2wufKqi73DTfyAMGbAtq52FDIemtYDkMwQ5V1wXJ0joAElUp1gN2UdXuMPPd8jLRh/BUlHka8bOxh0H7X93hEZo0pC2b3u9FcCsXFprLr/sCmU2zPm6Ln5bPURvIV2GSOXUhAsLpdgU3n2PxFFJKzfAW2P8f++tdW+eLBHL0x9tjXOPRwDq2BJVYAR2PwzqJHlqAnS+gmg4WDIX7IIhpUEfUTAf4p4OSr0WLiL1GNroTYr+uYqfcPLluSRk6TTpNOk/euyXCRJmnwuyejWU/65IY9+bismrS+dJ50nnSevE9Pbq8oJ2kw5cl4eT15WTb/JEriLawonSqdKp0q71eVhFxTU07LktDlVeUN2BIuH1p1IpA=",
+      "config": {
+        "grid": [
+          1,
+          1
+        ],
+        "stamp_width": 36,
+        "stamp_height": 36,
+        "warmup_ticks": 1200,
+        "measure_ticks": 3600
+      },
+      "metrics": {
+        "measured_spm": 24,
+        "measured_mw": 2.88,
+        "ups_ms": 0.0,
+        "bottleneck": "one speed-2 beacon per lab"
+      }
+    },
+    {
+      "id": "03_lab_4beacon",
+      "split": "calibration",
+      "width": 36,
+      "height": 36,
+      "expected_bottleneck": "1/sqrt(4) beacon diminishing returns",
+      "description": "Same 4 labs plus 4 beacons per lab.",
+      "key_metric": "automation-science-pack",
+      "blueprint": "0eNrtmO9umzAUxd/Fn8mE/0ADr1JVkXGszSoYik20KOLdd52s6ZTR2tGEZin+khgHn3NsovvT5YSadpLDqLRF9QkpKztU/zGXoZY3soW5nO5guGON5KLX8MNBjkbBqC5KUrGqKigjmGKSIamtskoaVD+fLhfHnZ66Ro6oxhnSvJMgCGqgMvQG7nUyJ/QT1dtvRYaO5+85O8e5qKi9u+H3ymHs95Ow6gDCmw7GrdwQ0HqbeAtTcIfux4636EMCFPRO6QOk6cfjRfLjimbIWC5eUZ1nSPSTOwwyv8xzduPMJ9t33OXdGKGkFnIzuHX/4E2WvPN8yb3tvytjlVjBG/u8OwUWfDyu4E183uKH7JTg7Qre1Of9/l9b5Ykzn/tk3bGvceiFz9qAl1zBuLw1fnHWN1WCXKuEmRpYeK4QfxWL8lwqynlBgF4FrvXqZjGmIaXGDFLu160xS/tn3vgxpy+86d/LvHsI0cUvg+PHmP7pa8CSMhE2ETYR9tEJuw0iLGGfI7byMwpHDCmce/OTqPNjf/4yZsxiEr6BKPPTsFbWbSKRNpE2kfYxSYvZHc0sYUuoxUV4O/t1uflftbIMbmjjzP8U3hPiGPNvg/OTKPNXgV1tgm2CbYLtA784zu/pa5dpS3B4ZxslrQgJb23j3AC9ozWMkVeEhW8gAuDCxy82fB1S",
+      "config": {
+        "grid": [
+          1,
+          1
+        ],
+        "stamp_width": 36,
+        "stamp_height": 36,
+        "warmup_ticks": 1200,
+        "measure_ticks": 3600
+      },
+      "metrics": {
+        "measured_spm": 36,
+        "measured_mw": 9.072,
+        "ups_ms": 0.0031313333333333193,
+        "bottleneck": "1/sqrt(4) beacon diminishing returns"
+      }
+    },
+    {
+      "id": "04_lab_8beacon",
+      "split": "held_out",
+      "width": 36,
+      "height": 36,
+      "expected_bottleneck": "1/sqrt(8) beacon diminishing returns",
+      "description": "Same 4 labs plus 8 beacons per lab.",
+      "key_metric": "automation-science-pack",
+      "blueprint": "0eNrtWNuO2yAQ/ReencqA7Y39K9Uqwg5qUX1bX6JGkf+9Q9LNVqlbBlVWRwovMSYw58DA+OhcWFnPuh9MO7HiwsykG1b80hexWpW6hr44OUDzsC+1qroW/jjpYTTQKtJM5EmepzIRXHIRMd1OZjJ6ZMXny+3lfGjnptQDK3jEWtVoCAjRIErfjTDWhrmw76zYf0ojdr4+l+hK5xbFHO2AnzP7oTvO1WROEHjXQLvWOwGx3mZVQxeMaLuhUTX7CAER2oNpT8CmG863kB9vMmLjpKpvrIgjVnWz3QyxvC5L9ICs5qlrlOW7Gyuj20rvejvvH7DFGnYcr6HX3RczTqbaAJu7sBsDEGo4b4AtXNjVV92YStUbYEsX9vtZ2yTjiQt9nuy2b7HpqQt6BCy9AXD2CPxqoR+qhLhXiXEuYeK1QvxWLLJrqciWlQDyHuBerx4mc4kpNWOv9XHbGrO2/sRJnzL71Mn+vczbJJCjn6HpU2T/gj/5JHd/jz76JOnn+O2nSJ/H6O0nSd8hL0UW9GXQl0FfPru+5DiBKZI/K0zulpiSExZp3K0xBWn+bpV5r/YklQLP8Asgyf8FfwFoJmCPvwE0F5DjM0CRv4jxCSDJH2lm2msc1GZQm0FtPqmb6WNnimRNbQoPQ/Pv5eZ/1Uq8pUmTP97UtN9cevzxrqYgyd/D16SZALyxSZO/h7NJ8gRJvLVJkz/W2wxyM8jNIDefV25KL3NzXW9KD3eTpF6THvYmzQV4+JskBYP08DdpfnA9DE6aGfAwOGkuwMPgJHmEEg+Hk8AC4OcHIwcXLw==",
+      "config": {
+        "grid": [
+          1,
+          1
+        ],
+        "stamp_width": 36,
+        "stamp_height": 36,
+        "warmup_ticks": 1200,
+        "measure_ticks": 3600
+      },
+      "metrics": {
+        "measured_spm": 48,
+        "measured_mw": 17.11,
+        "ups_ms": 0.0,
+        "bottleneck": "1/sqrt(8) beacon diminishing returns"
+      }
+    },
+    {
+      "id": "05_eff2_power_floor",
+      "split": "calibration",
+      "width": 32,
+      "height": 28,
+      "expected_bottleneck": "20% power floor + 12.5 kW drain",
+      "description": "Eff2 assemblers with Eff2 beacons; active red science production.",
+      "key_metric": "automation-science-pack",
+      "blueprint": "0eNrdluFumzAUhd/Fv2HiXgMJvMo0RYbcNNbAZgbaRVHefSZJyapAa7fSSidFRGD72MfX/nSOrKh6aoxUHcuPTHZUs/yvbwGrREGV/RYlG9rtcNPoJzKbXaW1sa2PZFqpFcuTFLM4yxIeI3DAgJHqZCepZfn34+XlsFF9XZBhOQRMiZqsqmhbqotKqoewFuVeKgq5lW10awcPukf2m+Xrb0nADuf/U8AMlbI5D+47XYuhX9iWklRJYSPKn3b84OMys9wOGtfZrAF57ngIa73tKwrRdv7Vi8quzrYrbWpRsdMoYMerjVSPdv3aHC6CtzcesLYbJsyjgJW6H/YQTz9O9hfcecbRc9sXdtjZ3p3T+OwzPk0I8FFAqpZMR+Z+ePpio7bSbtWlFXBCMXZQhGhOMp5QTBwUn4s5KE/5TG8b1RFVYbmntruXSV6sa6bgpW4aMmFTiY4+UmmYqDREUTRX7JWbBwAXE9LYA/5AwoRPeyv2L32s3XyMJYXpkmajTEGinDr3zwr8tY34zOsLkSezMP4PoAXgRC2M5rEF6MAERC9wgQsLMfUhF7jAcKzpHLsgcbswCEumFzgiGFcLxxc4cvhW1xmAwfpNgo0ay0VY9s7YNdzOr5u7Io/gBeup6iN4RK/rZr2FMESf8HUvOsUw5B7xazivk2Zjv/x1XdrCEIaJZwJ73cYnMgxTvwyGyUxdV84hDFZLRRiu35vCvjbDMp8YNg0xHvnkMEeKcfAJYm4U4+iTxOYwxrlnElsmx3jsGcUWyzGeeGaxOZDx1D2LLYVk9vEHRbxqNQ==",
+      "config": {
+        "grid": [
+          1,
+          1
+        ],
+        "stamp_width": 32,
+        "stamp_height": 28,
+        "warmup_ticks": 1200,
+        "measure_ticks": 3600
+      },
+      "metrics": {
+        "measured_spm": 0,
+        "measured_mw": 2.286,
+        "ups_ms": 0.0,
+        "bottleneck": "20% power floor + 12.5 kW drain"
+      }
+    },
+    {
+      "id": "06_roboport_charging",
+      "split": "calibration",
+      "width": 20,
+      "height": 16,
+      "expected_bottleneck": "roboport charging power (2 MW vs 4 MW)",
+      "description": "High-throughput bot cluster over one roboport.",
+      "key_metric": "roboport charging",
+      "blueprint": "0eNqtkeGKgzAQhN9lf2tRq+Xqq5Qi0e61y8XEJlGuiO9+G+1pj+q/A0GycWa/GXsoZYuNIeUg74Ec1pC/zAKQokTJs+hQGF3qRhtXVDdhrqSufN2hsaQV5NkhOabHY7ZPk3gfJwGgcuQILeSnfjo8CtXWJRrI4wCUqJFtfz3ZqtGWBd6rh2/+Jgrg4V9DMHJNRnTx10+x1FeyjqrQu3iLeysk7+ErpU0tJCxalqqCVMck2jwmr+XEQNaJ6gty3lrp1teRRdFwHvgJ3viTmd+2JQtH7LcEH2OAdFgx2M8GjbCWOgwbozu6oAmrG9qVOtJd9uxjl203QkarsJHC4X+3kUbbdaTL78R7y/jbMeLsb46noPgkyaqRzGLlBVO6eX5az/hCx+HUBf0OhhxJhx8UufbF",
+      "config": {
+        "grid": [
+          1,
+          1
+        ],
+        "stamp_width": 20,
+        "stamp_height": 16,
+        "warmup_ticks": 1800,
+        "measure_ticks": 1800
+      },
+      "metrics": {
+        "measured_spm": 0,
+        "measured_mw": 1.337,
+        "ups_ms": 0.0,
+        "bottleneck": "roboport charging power (2 MW vs 4 MW)"
+      }
+    },
+    {
+      "id": "07_bot_red_green_science",
+      "split": "calibration",
+      "width": 60,
+      "height": 60,
+      "expected_bottleneck": "bot logistics throughput",
+      "description": "Bot-driven red+green science factory with labs; valid 2x2 roboport gap.",
+      "key_metric": "logistic-science-pack",
+      "blueprint": "0eNrtW9uO4jgQ/Zc8k1F8yY1fGa1QCJ5ua3MbJ2G31ep/XxsayHRiUmVmWCIhtUQTXJUq55xTdmHevW3Ri0bJqvPW757sROmtB9dWXpFtRaGvBfFmW3cbJXabFyVEtWlzKapc6CF7oVpZV946jGjK0zRknBJG6MoTVSc7KVpv/f39+OZtU/XlVihvTVZelZVCu1b1tm5qZe7W1K02ML7evX+9NQtW3pt5+VgdYjs6kjvz8adxUb/ItpO5b7wYFz/7rND30R9VtSqzwrvYatNqI6u9jqRWb0dfl3c6oLbL8r+9tb5rXvdmSngQfPz1of9Wo/jpOf6sbUW5LWT14pdZ/ior4bNxLoR8Cw/ZkOBbqGNSIpeNMc/rphHKz7NtYWbTkmej6l2fd3KvY/BL/X8hfHpLumwqXVuy7PKwxM9etJ0J+FW/jvNMvqZ5GL/5IQttdIiqFbkZf0zyfP37OdXPCWmKrDMTcn4UOrFqJ8xU6hh1oOMw+TnMH1nb+bJqhdLex0Gmvwa5k+oYk75CJ/yGUL+E4RxHZ8eNRpHcC18/573c2aeX8OEdJlzGWFwmFlxKVVf+i8iU/8+r0BrwoNBM4NAk4c3YPEyKAzJTMIIiHIJIAPVMA6RnggYnJTPgJFjVpKEFnaLQweuHoZU/lyrvZfeoACUI8aT0jyCUDRG6+iq0p8ozhjO1wZmAlZYiFZGAtZbGSM94saXJHJ6xasuoTW1PeU7dBaFxNL0ngsY1YjyeDsZPsnZswqy4A+soQ6odBeso40jPeB1l4QzuKFZHWWrBXaeyqjWrb1+v87sp9FGEfrHo8dBngRIFSxhDCg0FSxgnSM94CeN0DkpYCeORBUpZ39VlZkb6n5tDvzFF8kHrMkWoKmf32NUAkA0pzhQskhwpZQwskjxBesaLJE9nkM3ct+hs0chmLtt19vjAZvj9PYOhz2GDD/R8yw6fWXDtvsX/gutz82wRqHba6TvDeoCB66uQLyso1CKEOfQFYMDjDn0BoOdb+gIWSHP3vsCSIc2dWgOPDWnu0BoAAs+hNQD0fEtrwAbpi0oX2fZaJ+AY4/8JUGoFqFPnwRmg9nXWZ6DJJFxtnB8ZDVsRpdTzl6m3WSM27Ji9ilLmWTFrxAdGp0cIyCocmPWdiXA+vmhg0+pBYtYitnLXob0CY1gYzLAhXgAbQoLohPAnGxbOhpCC2RAi2cCus4EvoTaEHMGGZ21YPBvgXU1sbYhm2LCI2hAjuonP2rB4NiRgNmBrQ3qdDZcmZfS4bIgChw5k9CTDMskQEXRfNoIdj6IzXIiWwAVEk+fSXn6SYalkAPe/Lo1+IBvC62ygi6gMEYINz9KweDbEYDZga0Myw4ZF1IYU0V991oalsyGGfymHrA0x/ku5k7gm1+jxy2ms3/3TCutvK2KKziaFZPPlqML98mH4UwABJCEbyX5rZuRaZhyfGQE9KosS3C+zEJ8ZhWRml6v75eZwKoVBcrNo6v0Si92P21xNbFL475fWZa3T9ltteoh/4ojAIRFKJ2tPCvJhTrSbyZhykQQgF+bMk3aRTrogIBc8OkWhZ+Q/wRPkfA==",
+      "config": {
+        "grid": [
+          2,
+          2
+        ],
+        "stamp_width": 60,
+        "stamp_height": 60,
+        "warmup_ticks": 1200,
+        "measure_ticks": 3600
+      },
+      "metrics": {
+        "measured_spm": 44,
+        "measured_mw": 44.0,
+        "ups_ms": 0.0011433333333333295,
+        "bottleneck": "bot logistics throughput"
+      }
+    },
+    {
+      "id": "08_belt_red_green_science",
+      "split": "calibration",
+      "width": 60,
+      "height": 16,
+      "expected_bottleneck": "belt throughput / labs",
+      "description": "Express belt + underground red+green science mini-factory with labs.",
+      "key_metric": "logistic-science-pack",
+      "blueprint": "0eNrt2utum0oUBeB34TdEzJ4L4Fc5qiyMp87ocOsAaaPI794hF3MaYzwrPYnSCimSbQJ7Mdt8GA9+CHbloFtr6j7YPASm11Ww+c+yMCjznS7dsjjduif91ur99mC1rrddYXRdaLfOnbadaepgIxVlIsskF8Q4ozDQdW96o7tg88/D04v7bT1UO22DDQuDOq+0q513na52pakPUZUXt6bWEXdl26ZzG491H4IfwSa7kWFwH2ySG3kMA6sL0z5uPPRNlY/rRc97FLV58a/bfhzNU7LZjzWe01rb7IeiN3duZ6LKPS91RG71b0NeukVujbqxVV4Gx1MJV6HemvrOjaCx908lp1c8DLp+jNzEYVA0w9hLcfxydH/h2ajpNOqu17qMilvd9eeDVb8M9sJIiqZttY3aMu/17wyAzQyAxXF8aQz8NAZTd9r2btnZAJJfBrA37v16+i+jmYrCryuMfNpirDsWDjq30fdbV+wjOyM9OsPYpdaImYrKo+KLDPd4nCmRgNCY+iukpZ7HFP/M1DKfA0pA1ljs2Zjsk2NjzKc5KaKNkU9JteyNcRAc8XlwZXMwXW+KP4Ib8zyHU+x1WE3d/7jjyefsTQzDpjy74vWB39u87trG9tF4LfahvUl8eiMha6lPSX7FWgZa4/FfYI08T+GUfFZr5HPuphSyRp7X1px/bmvkc33NCbFGwqdkvGyNpvOj/tFa3XXRWZMufAtgsddeKjggxQISOCDDAlI4gMVYQoYnMCiBx3gCYQkMT+BYAuEJAkvgeILEEgSeoLAEHDTDRHNcNMNIc5w0w0xz3DRhpjlumjDTAjdNmGmBmybMtMBNE2Za4KYJMy1w04SZFrhpwkwL3DRhpgVumjDTAjfNMdMCN80x0xI3zTHTEjfNMdMSN80x0xI3zTHTEjfNMdMSN80x0xI3zTHTEjfNMdMSNy0w0xI3LTDTCjctMNMKNy0w0wo3LTDTCjctMNMKNy0w0wo3LTDTCjctMNMKNy0w0wo3LTHTCjctMdMJblpiphPctMRMJ7hpiZlOcNMSM53gpiVmOsFNS8x0gpuWmOnkDdfezwHkVf9cdNeWpp+dkRQ3MVAZl6yQPU/PHQ/1XtuDbdzjlflJvwT2hoTT7J5fBL19cs8vYHJc5ruly0a+NPv+IfdXaJyBD18lV8YF5Pb+9Y2gNyfT3PS/jOeyi1tdmSIv3yGbXct+6fj5rzv+h3S6lj70Y9vfo+n8WnTnsvQ7BIvXwbM/Upk+lL7mXR8t3J05wWHzt2dSuSxvushe5a3yVnnKV94E55K8ZFne9JVklbfKW+WlvvImOJfkZVfkqVXeKm+V9/Jr4thbnroiL5u+q3bDzu3E48bnn52PReYrkFcFtlSCe5WgpRLCqwRfKiH9WrFUQnmVkKcS7g3+CckFQ00=",
+      "config": {
+        "grid": [
+          2,
+          2
+        ],
+        "stamp_width": 60,
+        "stamp_height": 16,
+        "warmup_ticks": 1200,
+        "measure_ticks": 3600
+      },
+      "metrics": {
+        "measured_spm": 40,
+        "measured_mw": 22.323,
+        "ups_ms": 0.0,
+        "bottleneck": "belt throughput / labs"
+      }
+    },
+    {
+      "id": "09_hybrid_blue_science",
+      "split": "held_out",
+      "width": 60,
+      "height": 60,
+      "expected_bottleneck": "hybrid belt/bot + oil chemical science",
+      "description": "Hybrid blue science: oil->sulfur/plastic + bots + labs.",
+      "key_metric": "chemical-science-pack",
+      "blueprint": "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",
+      "config": {
+        "grid": [
+          2,
+          2
+        ],
+        "stamp_width": 60,
+        "stamp_height": 60,
+        "warmup_ticks": 1200,
+        "measure_ticks": 3600
+      },
+      "metrics": {
+        "measured_spm": 23,
+        "measured_mw": 34.476,
+        "ups_ms": 0.0,
+        "bottleneck": "hybrid belt/bot + oil chemical science"
+      }
+    },
+    {
+      "id": "10_direct_insertion_circuits",
+      "split": "calibration",
+      "width": 18,
+      "height": 12,
+      "expected_bottleneck": "direct insertion chain",
+      "description": "Direct insertion copper cable -> green circuit -> red circuit.",
+      "key_metric": "advanced-circuit",
+      "blueprint": "0eNrVlPFuozAMxt8lf8OEA/SAV5lOVQjWLboQWBKqqyrefaZ03XplVdh0U09CAkzy4d9nxwdW6wF7q4xn1YEpjy2r3sUipkWNmmKQbBtlUfqtMg6tV53ZSmXloLyjZTu0jkKsyje8zMoyTzMOKfCIofHKK3SsejzML/utGdoaLasgYka0SPLCOWxrrcyvuBXySRmMU5LtO6f8UffA/rAqe8gjtj/ex4hRNqqfNsuu79HGUtQaadNEMf9ONdPG0y962zWD9GpHGcQtPWuMOS1/HoSmEK0wnW2FZuNZghQM8e4o7c7uZ8m3tzRizgv5m1VJRDkMk4fZ+HOkK7pC5StRi2VU1FQC2xkl45P79wqcrgQGvkwsmp0wEpt7580+y1v8f82cn1mdR9SxfELnFxAvKvoByYm318LjVwBgAYAnSfIRw+bMMA80il0BXLbkPP+OX4EvKP4Ic+X1ZMMtVxSd8X/jCdzwpAjw5DV98mZckCgDJDarbIUkQBKSdZoQ2ME8pFhUJ+dpItfCfme1gIcYw2/XC9I1Ipu/3S2WJLMwc8uLAXhn4wHyNV1XhHVdyMyBbF0nB04dyN/JLum8nX031GTVce/16Z9xJ8/GF9KOZpI=",
+      "config": {
+        "grid": [
+          2,
+          2
+        ],
+        "stamp_width": 18,
+        "stamp_height": 12,
+        "warmup_ticks": 1200,
+        "measure_ticks": 3600
+      },
+      "metrics": {
+        "measured_spm": 0,
+        "measured_mw": 7.378,
+        "ups_ms": 0.0,
+        "bottleneck": "direct insertion chain"
+      }
+    },
+    {
+      "id": "11_balanced_oil_cracking",
+      "split": "calibration",
+      "width": 60,
+      "height": 32,
+      "expected_bottleneck": "balanced heavy/light cracking + lube",
+      "description": "Advanced oil processing with balanced cracking and lubricant.",
+      "key_metric": "lubricant",
+      "blueprint": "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",
+      "config": {
+        "grid": [
+          2,
+          2
+        ],
+        "stamp_width": 60,
+        "stamp_height": 32,
+        "warmup_ticks": 1200,
+        "measure_ticks": 1800
+      },
+      "metrics": {
+        "measured_spm": 0,
+        "measured_mw": 5.155,
+        "ups_ms": 0.0,
+        "bottleneck": "balanced heavy/light cracking + lube"
+      }
+    },
+    {
+      "id": "12_full_7pack_150spm_stamp",
+      "split": "held_out",
+      "width": 100,
+      "height": 100,
+      "expected_bottleneck": "full 7-pack complex supply chain",
+      "description": "~100x100 full 7-pack science stamp with bots, beacons, oil and train input.",
+      "key_metric": "chemical-science-pack",
+      "blueprint": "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",
+      "config": {
+        "grid": [
+          2,
+          2
+        ],
+        "stamp_width": 100,
+        "stamp_height": 100,
+        "warmup_ticks": 3600,
+        "measure_ticks": 3600
+      },
+      "metrics": {
+        "measured_spm": 50,
+        "measured_mw": 287.388,
+        "ups_ms": 0.025925833333333315,
+        "bottleneck": "full 7-pack complex supply chain"
+      }
+    },
+    {
+      "id": "13_oil_heavy_jam",
+      "split": "pathology",
+      "width": 36,
+      "height": 24,
+      "expected_bottleneck": "heavy oil output jam stalls refinery",
+      "description": "Advanced oil refinery with heavy output unconnected.",
+      "key_metric": "lubricant",
+      "blueprint": "0eNrNl92SojAQhd8l1zBlOqDAq0xtURGjZjcElh9rLct338RxdX9ou/duqrwQzPnoE45HvIitm00/WD+J6iLsZFpR/XYuEU5vjQvnpKo76+qj0adz/VW34aOTGUbbeVHlayizssxVBlJJSITxk52sGUX1fvk4ONd+brdmEJVMhNetCcjASwezt94M54DruzGIIu8ifoiqeMsTcRYVyLf8mojBNLaPKr07ad+YXRrl/dA1ZhytPwRAnP7jknYXIffLhDW7uZnsKUyRtuG9MymE5d9n7cKpsMJ3Q6uduD4QgeBr609h9C7MdkM+j1Qixkk330S1SkTTzXHv1PXLNbySf+zCw25zNK1tdBja6dvW/mUYsrtjuf7T8dg5u0v3s3Hpfuja1NnDcYr2P6tn9f+eAV577s00dM7MbXrQ42f1nT1899EFGunbDV7Q51z9Zlm/5uqLZf2G0Je/9PmyvuDqEf8loZcrYgC5ogiSIkiKABQBKIKiCIoiZBSBSmIUviZQWYz38DWBSmNM8WsClUdZUAQqkZKKtKQyCVQmgcokUJkEKpPwyGSGEIBNwGagMgmKmoHK5PP3DyNQmYScIqzZDYNUJGzYDYMRCnbDYISS3TAIQa3YDYMRJLthMAKwGwYjKHbDYISM3TAYIWc3DEZYsxsGI2zYDYMRCnY/YISS3Q8IIVuxCSVCkFxC3NJFAnA7CiUobkehhGcmx3kbHj5v4oVvx/3fUXwUvf4Elgtj+A==",
+      "config": {
+        "grid": [
+          2,
+          2
+        ],
+        "stamp_width": 36,
+        "stamp_height": 24,
+        "warmup_ticks": 3600,
+        "measure_ticks": 3600
+      },
+      "metrics": {
+        "measured_spm": 0,
+        "measured_mw": 0.112,
+        "ups_ms": 0.0,
+        "bottleneck": "heavy oil output jam stalls refinery"
+      }
+    },
+    {
+      "id": "14_bot_charging_starvation",
+      "split": "pathology",
+      "width": 60,
+      "height": 60,
+      "expected_bottleneck": "single distant roboport charging queue collapse",
+      "description": "Heavy bot demand across a long hop with one roboport.",
+      "key_metric": "waiting robots",
+      "blueprint": "0eNqtkttugzAMQP/FzzBxl8ivVBMK4LXWQkKTgFZV/PscQG21tm+TkOI42D4ncIVWTTha0h7EFcjjAOIhF4GSLSrOpUXTGt90J2mPpI+N89LO0pPR/NKM1oVIlFVWF3Vd5kWW5mkWAWpPntCBOFy3zaXR09CiBZFGoOWA3Nya1ozGhnmjcbR2ZZwfEHkSwSUsS7TSbY2oD8d7sTJHcp66OHQJLc6TVDyHj7Sxg1Rwr+VS3ZCemcTYy9brvmMg1uq+QfDUzkzhUsokWT4XfqIn/uzGP0rnaMZ4tGamHm3cndC9sEmTj3L1CcF7I7JGx6OSHv/bpkje6+T3z4HnifnfexT17hEC5tkLmi9SXLWSOexCwWZ3yx9eOz7QsZzuMdwVQzLpM2dx43RTy4b7P/gHMatWwKwKsssv4wn55A==",
+      "config": {
+        "grid": [
+          2,
+          2
+        ],
+        "stamp_width": 60,
+        "stamp_height": 60,
+        "warmup_ticks": 1800,
+        "measure_ticks": 1800
+      },
+      "metrics": {
+        "measured_spm": 0,
+        "measured_mw": 6.782,
+        "ups_ms": 0.0,
+        "bottleneck": "single distant roboport charging queue collapse"
+      }
+    },
+    {
+      "id": "15_saturated_inserter",
+      "split": "pathology",
+      "width": 20,
+      "height": 20,
+      "expected_bottleneck": "basic inserter throughput cap",
+      "description": "Fast beaconed copper-cable assembler fed/unloaded by basic inserters.",
+      "key_metric": "copper-cable",
+      "blueprint": "0eNrNleFugyAUhd+F37gIalt9lWVpUG9WMkQG2KwxvvuutXF2ravLssTEHwicw/nuJdqSXDVgrNSeZC2RHiqSTeYoUSIHhXMs2TvhGys8lHupHVgPFtePYJ2sNcmSDU/jNE2imLOIcUpAe+klOJI9t8PLaa+bKkdZxijRogL0Fc5BlSupX4NKFAepIYjQ1tQOxb1vSz5wf/iUUHIaBh0lFgppenlRGwM2KESuAGU9wHCgLHvp5RBj67IpvDxihqDCsYKA4/b3Riicwh26tpVQpBst0EEj5xGD1/Y0WH69RZQ4L4o3koUUMzR9+eLupcOH3sDyEdZ5ABUUB3D+lnF7jTiDcgE2ChvxFwJ2h4CFYTgHEY0Qk+Z/I9hdE5QS2zQsM37HMl5gyfjvPJNltWbR1PaOz2b0yUEUqJu/kslP7XIGoPy3K8fnurVdHp+tMf/ucf5kzfnTh/lXHZ+Fy+u/yvxscf1XGX/yx2hy1J1z335uzwC73qP7BGK9k7I=",
+      "config": {
+        "grid": [
+          2,
+          2
+        ],
+        "stamp_width": 20,
+        "stamp_height": 20,
+        "warmup_ticks": 1200,
+        "measure_ticks": 1800
+      },
+      "metrics": {
+        "measured_spm": 0,
+        "measured_mw": 13.298,
+        "ups_ms": 0.0,
+        "bottleneck": "basic inserter throughput cap"
+      }
+    },
+    {
+      "id": "16_unpowered_corner",
+      "split": "pathology",
+      "width": 28,
+      "height": 22,
+      "expected_bottleneck": "half labs outside internal substation reach",
+      "description": "Two labs powered, two 1 tile outside internal substation reach.",
+      "key_metric": "automation-science-pack",
+      "blueprint": "0eNrtlmtPgzAUhv9LPxcDBZaMv2IMKd2JNvaCvUzJwn/3wNSpW4aJ4dP6hUvpeZ/TQp5wIJ2K0DtpAmkORAbQpPk2RoniHSgcKzZtNL19BQe7VlhnwOHTPTgvrSFNvWHbaruty4oVZcEoARNkkOBJc3843gytibrDsqagxHANmOpj5wMPUwQlvfVyvsRO3nBWTskwncaRnkWwrwhs8Ly2vqvnYjyPdF7WsRG5myZ8VPbO7qIIco/BmcZrBRnDrJfIFQ7hDGOd5oqcIjDBtNLssRvrhmPk6a6kBFcjnkmDrQsbp01l48Pc/w8yj8HqedmZFxKMgKyf6v7BZpfYeX6Jruyj9EGKFdjFEltLRHA3rMBmS2zxBFoKrlZgl0vsz29tlTdeLdFjmLZ9jU2vl9AeWbACePMb/HDBEuV1SxRV0kTSRNLErWuiuq4JlidNJE0kTdy6Juo/amL6rUieSJ5InrgFT+DhHekj5M8=",
+      "config": {
+        "grid": [
+          2,
+          2
+        ],
+        "stamp_width": 28,
+        "stamp_height": 22,
+        "warmup_ticks": 1200,
+        "measure_ticks": 3600
+      },
+      "metrics": {
+        "measured_spm": 24,
+        "measured_mw": 1.056,
+        "ups_ms": 0.0,
+        "bottleneck": "half labs outside internal substation reach"
+      }
+    },
+    {
+      "id": "17_sparse_long_flight",
+      "split": "pathology",
+      "width": 100,
+      "height": 100,
+      "expected_bottleneck": "long bot flight energy / sparse area",
+      "description": "Sparse 100x100 bot factory with ~70 tile hops.",
+      "key_metric": "automation-science-pack",
+      "blueprint": "0eNrNmOGOojAUhd+lv2EipSDyKpONqdjRZkvLtOCuMfPueysGcGhd0J11En8oeA73o6fthRPaiIZVmssa5SfEa1aifHAsQIJumIBj0XJtKqoNWwsld+s3wXd7e/7AtOFKojxJ8YqsVklMcBRHOEBM1rzmzKD89dT+OK5lU26YRnkUIElLBr5abVSltLWqlAGB9Tqh3yjHSYCO4Lv4CM6FtUZ8a09fxELtuKl5EVoXa/HeUAHXgVNS6ZIK1GtBKtdcHqASpY+tV/8LCjI1LX6ifBGgQjX2fsSLxcePD/gEo/rxhPqX5PvWH3f1V9QYfmBhpdWBb5kOiz0zDpoIv7TjQeKXxE/EtZJhJWjNvoDGi0Pm48STcApVVWDy34GS+UBkElCXOFNwJgvwtVX9Y7LoBlk6nyyZRFZyAKD6+DSy5QNzKr0Zwj0reUHF08iyB6bXTTKw2TaF1T2NbfXATLvJ1tQ2kM+LY7R4YKbdJIM+AHiextX3DoDFyo3gcheWtNhzycJ4TJVFF6q4pdKs4FW3V+0Y1eGvPYMm568xPdjxLOG7YCF+hDl2MBMv8KDZYO8NjJx/BJfZZ9azYP3GBajOdRl2nnAtZnf81b2D9+MBZHLLbEigSKjUUWffVLxRU4dcGqbB3VHl6rrKLddtURbW5UymOmfxTOf5G21Ghpdweab3BpRE1wGlTa1K6loev2dQl3cEtWOeHdRPvZkzqsF1rK8mu0OAvdnOZmf7AvbXBK5mZ3uiM17cn+3zJVye/eILD4a3ojxp3//SnGLvw9s9Cyq5e0H1z+LuQcCZWF+rPlbhgcrXBo9V8UDlazHHKjJQ+du3sS4Z6Dyt0ViUDkTOrmMsWfqmMJ6/PZFpmwjutyfTbCCH5//63mcQ4qwumeRxeafg8UgneWRp5wE36g9aIQWG",
+      "config": {
+        "grid": [
+          2,
+          2
+        ],
+        "stamp_width": 100,
+        "stamp_height": 100,
+        "warmup_ticks": 1200,
+        "measure_ticks": 3600
+      },
+      "metrics": {
+        "measured_spm": 12,
+        "measured_mw": 18.226,
+        "ups_ms": 0.0,
+        "bottleneck": "long bot flight energy / sparse area"
+      }
+    },
+    {
+      "id": "18_train_unload_cap",
+      "split": "pathology",
+      "width": 36,
+      "height": 20,
+      "expected_bottleneck": "one train inserter starves downstream",
+      "description": "Train stop wagon unloaded through a single basic inserter.",
+      "key_metric": "iron-gear-wheel",
+      "blueprint": "0eNrVlOGOoyAUhd+F3zIR1FZ9lcnGoL1rySK4gJ1pmr77XNuJtintaPbXJibKxftx4Bw9kVoN0FupPSlPRHroSHlTi4gSNSissbzyVkhdDVoZsasa0ePsAayTRpMy2/AiLYosSTlLGI8IaC+9BEfK99N1cKz00NVgSckiokUHSHUjs917ijeFvN447BqBJ/KJL24jciTl9nyOHiB8JaQIQZKVEMZClHQtJQlRsrWULETZTJRG2NbQD9Fi44v9RBfXrz7J3Tj93S+t0bRXwgO2/x2EwmWwrI3thCJzH7bpSuoDCjH2eOXMI/TaedH8IWUckcYMY9DSPI7Pv854PerfTvovcaPOm/5RfsJn+TtpobnOpQFgPh/rUKOUy5sPQL554UwxIaR2YD3WHg80f8u+Nb1l96oYDzBZfGM3gKLNHpwPcItbbgjEFqjj8Up189clnIOuVlK3tBPNXmqgSWABfr8A4mU/pagFYenHHrdJnsatt2Y3oKYD6qAdPiug/F+Sl4SS9yx2LFlyiunKU0yXecyznzye/w2/hfP0RQynuPAnqM1KZ2di+n86u13iLLvf5I/O5gud5bfcUeIXm+lyug==",
+      "config": {
+        "grid": [
+          2,
+          2
+        ],
+        "stamp_width": 36,
+        "stamp_height": 20,
+        "warmup_ticks": 1200,
+        "measure_ticks": 1800
+      },
+      "metrics": {
+        "measured_spm": 0,
+        "measured_mw": 4.474,
+        "ups_ms": 0.0,
+        "bottleneck": "one train inserter starves downstream"
+      }
+    }
+  ],
+  "items": [
+    {
+      "id": "01_lab_unbeaconed",
+      "split": "calibration",
+      "title": "01_lab_unbeaconed",
+      "blueprint": "0eNrtlt9ugyAUh9/lXOOi+Getr7I0BinZyAScQjNjfPcd7LYuXTe7LF6VK+EIv4+g+XJGqBsn2k5qC+UI0goF5ZcagYbVosFanFQ4rJyuBeNGiz2+O4iul0ZDmRd0m223eZrRJE0oAaGttFL0UD6Mx8lQaadq0UGZENBMCczEQExpTY9rfcwIr1Bu7nICw/ycyHyiY4rc+wXvO9vO7B238oDBkcJxIyKKWS+ONVjCFdp0ijVwisAEXUl9wNOYbjhGnmYpgd4y/gxlTIAb5++DTrtpImdk5qxRzJ836rkUmouo9fv+waaX2HF8id6YR9lbyVdgJ0tsJRHBumEFNl1i8yehJGfNCux0if3xr63yxbMlurP+2te49HwJ3SNLrAAuzsE7jz6zBP20RO9q3Dgb4pssilkVxXQhIP1dM7QIngmeCZ65dc9kV3mGZj+LJr+un/HCCaIJogmiuU3RFH9oaGh2STT3V3Y0wTTBNME0t2uazV9aGq8azHkDWiklwA==",
+      "metrics": {
+        "measured_spm": 12,
+        "measured_mw": 0.528,
+        "ups_ms": 0.0,
+        "bottleneck": "prod2 lab speed / calibration"
+      }
+    },
+    {
+      "id": "02_lab_1beacon",
+      "split": "calibration",
+      "title": "02_lab_1beacon",
+      "blueprint": "0eNrtlu1ugyAUhu+F33QR/Fj1VpbGICUbmaITbGaM976D3drFuWqzmDUpfxQQ3gfRPDkdyvJGVLVUBiUdkkYUKPk2hlHOMpHDmEdTaKYkE4yXCh4cRK0ltJIwonEQx6EfUOITipFQRhopNEqeumOnTVVTZKJGCcFIsUJAIKRBSlVqmGtjOvSOku1DiFE73Hs8bOeYIvd2wufKqi73DTfyAMGbAtq52FDIemtYDkMwQ5V1wXJ0joAElUp1gN2UdXuMPPd8jLRh/BUlHka8bOxh0H7X93hEZo0pC2b3u9FcCsXFprLr/sCmU2zPm6Ln5bPURvIV2GSOXUhAsLpdgU3n2PxFFJKzfAW2P8f++tdW+eLBHL0x9tjXOPRwDq2BJVYAR2PwzqJHlqAnS+gmg4WDIX7IIhpUEfUTAf4p4OSr0WLiL1GNroTYr+uYqfcPLluSRk6TTpNOk/euyXCRJmnwuyejWU/65IY9+bismrS+dJ50nnSevE9Pbq8oJ2kw5cl4eT15WTb/JEriLawonSqdKp0q71eVhFxTU07LktDlVeUN2BIuH1p1IpA=",
+      "metrics": {
+        "measured_spm": 24,
+        "measured_mw": 2.88,
+        "ups_ms": 0.0,
+        "bottleneck": "one speed-2 beacon per lab"
+      }
+    },
+    {
+      "id": "03_lab_4beacon",
+      "split": "calibration",
+      "title": "03_lab_4beacon",
+      "blueprint": "0eNrtmO9umzAUxd/Fn8mE/0ADr1JVkXGszSoYik20KOLdd52s6ZTR2tGEZin+khgHn3NsovvT5YSadpLDqLRF9QkpKztU/zGXoZY3soW5nO5guGON5KLX8MNBjkbBqC5KUrGqKigjmGKSIamtskoaVD+fLhfHnZ66Ro6oxhnSvJMgCGqgMvQG7nUyJ/QT1dtvRYaO5+85O8e5qKi9u+H3ymHs95Ow6gDCmw7GrdwQ0HqbeAtTcIfux4636EMCFPRO6QOk6cfjRfLjimbIWC5eUZ1nSPSTOwwyv8xzduPMJ9t33OXdGKGkFnIzuHX/4E2WvPN8yb3tvytjlVjBG/u8OwUWfDyu4E183uKH7JTg7Qre1Of9/l9b5Ykzn/tk3bGvceiFz9qAl1zBuLw1fnHWN1WCXKuEmRpYeK4QfxWL8lwqynlBgF4FrvXqZjGmIaXGDFLu160xS/tn3vgxpy+86d/LvHsI0cUvg+PHmP7pa8CSMhE2ETYR9tEJuw0iLGGfI7byMwpHDCmce/OTqPNjf/4yZsxiEr6BKPPTsFbWbSKRNpE2kfYxSYvZHc0sYUuoxUV4O/t1uflftbIMbmjjzP8U3hPiGPNvg/OTKPNXgV1tgm2CbYLtA784zu/pa5dpS3B4ZxslrQgJb23j3AC9ozWMkVeEhW8gAuDCxy82fB1S",
+      "metrics": {
+        "measured_spm": 36,
+        "measured_mw": 9.072,
+        "ups_ms": 0.0031313333333333193,
+        "bottleneck": "1/sqrt(4) beacon diminishing returns"
+      }
+    },
+    {
+      "id": "04_lab_8beacon",
+      "split": "held_out",
+      "title": "04_lab_8beacon",
+      "blueprint": "0eNrtWNuO2yAQ/ReencqA7Y39K9Uqwg5qUX1bX6JGkf+9Q9LNVqlbBlVWRwovMSYw58DA+OhcWFnPuh9MO7HiwsykG1b80hexWpW6hr44OUDzsC+1qroW/jjpYTTQKtJM5EmepzIRXHIRMd1OZjJ6ZMXny+3lfGjnptQDK3jEWtVoCAjRIErfjTDWhrmw76zYf0ojdr4+l+hK5xbFHO2AnzP7oTvO1WROEHjXQLvWOwGx3mZVQxeMaLuhUTX7CAER2oNpT8CmG863kB9vMmLjpKpvrIgjVnWz3QyxvC5L9ICs5qlrlOW7Gyuj20rvejvvH7DFGnYcr6HX3RczTqbaAJu7sBsDEGo4b4AtXNjVV92YStUbYEsX9vtZ2yTjiQt9nuy2b7HpqQt6BCy9AXD2CPxqoR+qhLhXiXEuYeK1QvxWLLJrqciWlQDyHuBerx4mc4kpNWOv9XHbGrO2/sRJnzL71Mn+vczbJJCjn6HpU2T/gj/5JHd/jz76JOnn+O2nSJ/H6O0nSd8hL0UW9GXQl0FfPru+5DiBKZI/K0zulpiSExZp3K0xBWn+bpV5r/YklQLP8Asgyf8FfwFoJmCPvwE0F5DjM0CRv4jxCSDJH2lm2msc1GZQm0FtPqmb6WNnimRNbQoPQ/Pv5eZ/1Uq8pUmTP97UtN9cevzxrqYgyd/D16SZALyxSZO/h7NJ8gRJvLVJkz/W2wxyM8jNIDefV25KL3NzXW9KD3eTpF6THvYmzQV4+JskBYP08DdpfnA9DE6aGfAwOGkuwMPgJHmEEg+Hk8AC4OcHIwcXLw==",
+      "metrics": {
+        "measured_spm": 48,
+        "measured_mw": 17.11,
+        "ups_ms": 0.0,
+        "bottleneck": "1/sqrt(8) beacon diminishing returns"
+      }
+    },
+    {
+      "id": "05_eff2_power_floor",
+      "split": "calibration",
+      "title": "05_eff2_power_floor",
+      "blueprint": "0eNrdluFumzAUhd/Fv2HiXgMJvMo0RYbcNNbAZgbaRVHefSZJyapAa7fSSidFRGD72MfX/nSOrKh6aoxUHcuPTHZUs/yvbwGrREGV/RYlG9rtcNPoJzKbXaW1sa2PZFqpFcuTFLM4yxIeI3DAgJHqZCepZfn34+XlsFF9XZBhOQRMiZqsqmhbqotKqoewFuVeKgq5lW10awcPukf2m+Xrb0nADuf/U8AMlbI5D+47XYuhX9iWklRJYSPKn3b84OMys9wOGtfZrAF57ngIa73tKwrRdv7Vi8quzrYrbWpRsdMoYMerjVSPdv3aHC6CtzcesLYbJsyjgJW6H/YQTz9O9hfcecbRc9sXdtjZ3p3T+OwzPk0I8FFAqpZMR+Z+ePpio7bSbtWlFXBCMXZQhGhOMp5QTBwUn4s5KE/5TG8b1RFVYbmntruXSV6sa6bgpW4aMmFTiY4+UmmYqDREUTRX7JWbBwAXE9LYA/5AwoRPeyv2L32s3XyMJYXpkmajTEGinDr3zwr8tY34zOsLkSezMP4PoAXgRC2M5rEF6MAERC9wgQsLMfUhF7jAcKzpHLsgcbswCEumFzgiGFcLxxc4cvhW1xmAwfpNgo0ay0VY9s7YNdzOr5u7Io/gBeup6iN4RK/rZr2FMESf8HUvOsUw5B7xazivk2Zjv/x1XdrCEIaJZwJ73cYnMgxTvwyGyUxdV84hDFZLRRiu35vCvjbDMp8YNg0xHvnkMEeKcfAJYm4U4+iTxOYwxrlnElsmx3jsGcUWyzGeeGaxOZDx1D2LLYVk9vEHRbxqNQ==",
+      "metrics": {
+        "measured_spm": 0,
+        "measured_mw": 2.286,
+        "ups_ms": 0.0,
+        "bottleneck": "20% power floor + 12.5 kW drain"
+      }
+    },
+    {
+      "id": "06_roboport_charging",
+      "split": "calibration",
+      "title": "06_roboport_charging",
+      "blueprint": "0eNqtkeGKgzAQhN9lf2tRq+Xqq5Qi0e61y8XEJlGuiO9+G+1pj+q/A0GycWa/GXsoZYuNIeUg74Ec1pC/zAKQokTJs+hQGF3qRhtXVDdhrqSufN2hsaQV5NkhOabHY7ZPk3gfJwGgcuQILeSnfjo8CtXWJRrI4wCUqJFtfz3ZqtGWBd6rh2/+Jgrg4V9DMHJNRnTx10+x1FeyjqrQu3iLeysk7+ErpU0tJCxalqqCVMck2jwmr+XEQNaJ6gty3lrp1teRRdFwHvgJ3viTmd+2JQtH7LcEH2OAdFgx2M8GjbCWOgwbozu6oAmrG9qVOtJd9uxjl203QkarsJHC4X+3kUbbdaTL78R7y/jbMeLsb46noPgkyaqRzGLlBVO6eX5az/hCx+HUBf0OhhxJhx8UufbF",
+      "metrics": {
+        "measured_spm": 0,
+        "measured_mw": 1.337,
+        "ups_ms": 0.0,
+        "bottleneck": "roboport charging power (2 MW vs 4 MW)"
+      }
+    },
+    {
+      "id": "07_bot_red_green_science",
+      "split": "calibration",
+      "title": "07_bot_red_green_science",
+      "blueprint": "0eNrtW9uO4jgQ/Zc8k1F8yY1fGa1QCJ5ua3MbJ2G31ep/XxsayHRiUmVmWCIhtUQTXJUq55xTdmHevW3Ri0bJqvPW757sROmtB9dWXpFtRaGvBfFmW3cbJXabFyVEtWlzKapc6CF7oVpZV946jGjK0zRknBJG6MoTVSc7KVpv/f39+OZtU/XlVihvTVZelZVCu1b1tm5qZe7W1K02ML7evX+9NQtW3pt5+VgdYjs6kjvz8adxUb/ItpO5b7wYFz/7rND30R9VtSqzwrvYatNqI6u9jqRWb0dfl3c6oLbL8r+9tb5rXvdmSngQfPz1of9Wo/jpOf6sbUW5LWT14pdZ/ior4bNxLoR8Cw/ZkOBbqGNSIpeNMc/rphHKz7NtYWbTkmej6l2fd3KvY/BL/X8hfHpLumwqXVuy7PKwxM9etJ0J+FW/jvNMvqZ5GL/5IQttdIiqFbkZf0zyfP37OdXPCWmKrDMTcn4UOrFqJ8xU6hh1oOMw+TnMH1nb+bJqhdLex0Gmvwa5k+oYk75CJ/yGUL+E4RxHZ8eNRpHcC18/573c2aeX8OEdJlzGWFwmFlxKVVf+i8iU/8+r0BrwoNBM4NAk4c3YPEyKAzJTMIIiHIJIAPVMA6RnggYnJTPgJFjVpKEFnaLQweuHoZU/lyrvZfeoACUI8aT0jyCUDRG6+iq0p8ozhjO1wZmAlZYiFZGAtZbGSM94saXJHJ6xasuoTW1PeU7dBaFxNL0ngsY1YjyeDsZPsnZswqy4A+soQ6odBeso40jPeB1l4QzuKFZHWWrBXaeyqjWrb1+v87sp9FGEfrHo8dBngRIFSxhDCg0FSxgnSM94CeN0DkpYCeORBUpZ39VlZkb6n5tDvzFF8kHrMkWoKmf32NUAkA0pzhQskhwpZQwskjxBesaLJE9nkM3ct+hs0chmLtt19vjAZvj9PYOhz2GDD/R8yw6fWXDtvsX/gutz82wRqHba6TvDeoCB66uQLyso1CKEOfQFYMDjDn0BoOdb+gIWSHP3vsCSIc2dWgOPDWnu0BoAAs+hNQD0fEtrwAbpi0oX2fZaJ+AY4/8JUGoFqFPnwRmg9nXWZ6DJJFxtnB8ZDVsRpdTzl6m3WSM27Ji9ilLmWTFrxAdGp0cIyCocmPWdiXA+vmhg0+pBYtYitnLXob0CY1gYzLAhXgAbQoLohPAnGxbOhpCC2RAi2cCus4EvoTaEHMGGZ21YPBvgXU1sbYhm2LCI2hAjuonP2rB4NiRgNmBrQ3qdDZcmZfS4bIgChw5k9CTDMskQEXRfNoIdj6IzXIiWwAVEk+fSXn6SYalkAPe/Lo1+IBvC62ygi6gMEYINz9KweDbEYDZga0Myw4ZF1IYU0V991oalsyGGfymHrA0x/ku5k7gm1+jxy2ms3/3TCutvK2KKziaFZPPlqML98mH4UwABJCEbyX5rZuRaZhyfGQE9KosS3C+zEJ8ZhWRml6v75eZwKoVBcrNo6v0Si92P21xNbFL475fWZa3T9ltteoh/4ojAIRFKJ2tPCvJhTrSbyZhykQQgF+bMk3aRTrogIBc8OkWhZ+Q/wRPkfA==",
+      "metrics": {
+        "measured_spm": 44,
+        "measured_mw": 44.0,
+        "ups_ms": 0.0011433333333333295,
+        "bottleneck": "bot logistics throughput"
+      }
+    },
+    {
+      "id": "08_belt_red_green_science",
+      "split": "calibration",
+      "title": "08_belt_red_green_science",
+      "blueprint": "0eNrt2utum0oUBeB34TdEzJ4L4Fc5qiyMp87ocOsAaaPI794hF3MaYzwrPYnSCimSbQJ7Mdt8GA9+CHbloFtr6j7YPASm11Ww+c+yMCjznS7dsjjduif91ur99mC1rrddYXRdaLfOnbadaepgIxVlIsskF8Q4ozDQdW96o7tg88/D04v7bT1UO22DDQuDOq+0q513na52pakPUZUXt6bWEXdl26ZzG491H4IfwSa7kWFwH2ySG3kMA6sL0z5uPPRNlY/rRc97FLV58a/bfhzNU7LZjzWe01rb7IeiN3duZ6LKPS91RG71b0NeukVujbqxVV4Gx1MJV6HemvrOjaCx908lp1c8DLp+jNzEYVA0w9hLcfxydH/h2ajpNOqu17qMilvd9eeDVb8M9sJIiqZttY3aMu/17wyAzQyAxXF8aQz8NAZTd9r2btnZAJJfBrA37v16+i+jmYrCryuMfNpirDsWDjq30fdbV+wjOyM9OsPYpdaImYrKo+KLDPd4nCmRgNCY+iukpZ7HFP/M1DKfA0pA1ljs2Zjsk2NjzKc5KaKNkU9JteyNcRAc8XlwZXMwXW+KP4Ib8zyHU+x1WE3d/7jjyefsTQzDpjy74vWB39u87trG9tF4LfahvUl8eiMha6lPSX7FWgZa4/FfYI08T+GUfFZr5HPuphSyRp7X1px/bmvkc33NCbFGwqdkvGyNpvOj/tFa3XXRWZMufAtgsddeKjggxQISOCDDAlI4gMVYQoYnMCiBx3gCYQkMT+BYAuEJAkvgeILEEgSeoLAEHDTDRHNcNMNIc5w0w0xz3DRhpjlumjDTAjdNmGmBmybMtMBNE2Za4KYJMy1w04SZFrhpwkwL3DRhpgVumjDTAjfNMdMCN80x0xI3zTHTEjfNMdMSN80x0xI3zTHTEjfNMdMSN80x0xI3zTHTEjfNMdMSNy0w0xI3LTDTCjctMNMKNy0w0wo3LTDTCjctMNMKNy0w0wo3LTDTCjctMNMKNy0w0wo3LTHTCjctMdMJblpiphPctMRMJ7hpiZlOcNMSM53gpiVmOsFNS8x0gpuWmOnkDdfezwHkVf9cdNeWpp+dkRQ3MVAZl6yQPU/PHQ/1XtuDbdzjlflJvwT2hoTT7J5fBL19cs8vYHJc5ruly0a+NPv+IfdXaJyBD18lV8YF5Pb+9Y2gNyfT3PS/jOeyi1tdmSIv3yGbXct+6fj5rzv+h3S6lj70Y9vfo+n8WnTnsvQ7BIvXwbM/Upk+lL7mXR8t3J05wWHzt2dSuSxvushe5a3yVnnKV94E55K8ZFne9JVklbfKW+WlvvImOJfkZVfkqVXeKm+V9/Jr4thbnroiL5u+q3bDzu3E48bnn52PReYrkFcFtlSCe5WgpRLCqwRfKiH9WrFUQnmVkKcS7g3+CckFQ00=",
+      "metrics": {
+        "measured_spm": 40,
+        "measured_mw": 22.323,
+        "ups_ms": 0.0,
+        "bottleneck": "belt throughput / labs"
+      }
+    },
+    {
+      "id": "09_hybrid_blue_science",
+      "split": "held_out",
+      "title": "09_hybrid_blue_science",
+      "blueprint": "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",
+      "metrics": {
+        "measured_spm": 23,
+        "measured_mw": 34.476,
+        "ups_ms": 0.0,
+        "bottleneck": "hybrid belt/bot + oil chemical science"
+      }
+    },
+    {
+      "id": "10_direct_insertion_circuits",
+      "split": "calibration",
+      "title": "10_direct_insertion_circuits",
+      "blueprint": "0eNrVlPFuozAMxt8lf8OEA/SAV5lOVQjWLboQWBKqqyrefaZ03XplVdh0U09CAkzy4d9nxwdW6wF7q4xn1YEpjy2r3sUipkWNmmKQbBtlUfqtMg6tV53ZSmXloLyjZTu0jkKsyje8zMoyTzMOKfCIofHKK3SsejzML/utGdoaLasgYka0SPLCOWxrrcyvuBXySRmMU5LtO6f8UffA/rAqe8gjtj/ex4hRNqqfNsuu79HGUtQaadNEMf9ONdPG0y962zWD9GpHGcQtPWuMOS1/HoSmEK0wnW2FZuNZghQM8e4o7c7uZ8m3tzRizgv5m1VJRDkMk4fZ+HOkK7pC5StRi2VU1FQC2xkl45P79wqcrgQGvkwsmp0wEpt7580+y1v8f82cn1mdR9SxfELnFxAvKvoByYm318LjVwBgAYAnSfIRw+bMMA80il0BXLbkPP+OX4EvKP4Ic+X1ZMMtVxSd8X/jCdzwpAjw5DV98mZckCgDJDarbIUkQBKSdZoQ2ME8pFhUJ+dpItfCfme1gIcYw2/XC9I1Ipu/3S2WJLMwc8uLAXhn4wHyNV1XhHVdyMyBbF0nB04dyN/JLum8nX031GTVce/16Z9xJ8/GF9KOZpI=",
+      "metrics": {
+        "measured_spm": 0,
+        "measured_mw": 7.378,
+        "ups_ms": 0.0,
+        "bottleneck": "direct insertion chain"
+      }
+    },
+    {
+      "id": "11_balanced_oil_cracking",
+      "split": "calibration",
+      "title": "11_balanced_oil_cracking",
+      "blueprint": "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",
+      "metrics": {
+        "measured_spm": 0,
+        "measured_mw": 5.155,
+        "ups_ms": 0.0,
+        "bottleneck": "balanced heavy/light cracking + lube"
+      }
+    },
+    {
+      "id": "12_full_7pack_150spm_stamp",
+      "split": "held_out",
+      "title": "12_full_7pack_150spm_stamp",
+      "blueprint": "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",
+      "metrics": {
+        "measured_spm": 50,
+        "measured_mw": 287.388,
+        "ups_ms": 0.025925833333333315,
+        "bottleneck": "full 7-pack complex supply chain"
+      }
+    },
+    {
+      "id": "13_oil_heavy_jam",
+      "split": "pathology",
+      "title": "13_oil_heavy_jam",
+      "blueprint": "0eNrNl92SojAQhd8l1zBlOqDAq0xtURGjZjcElh9rLct338RxdX9ou/duqrwQzPnoE45HvIitm00/WD+J6iLsZFpR/XYuEU5vjQvnpKo76+qj0adz/VW34aOTGUbbeVHlayizssxVBlJJSITxk52sGUX1fvk4ONd+brdmEJVMhNetCcjASwezt94M54DruzGIIu8ifoiqeMsTcRYVyLf8mojBNLaPKr07ad+YXRrl/dA1ZhytPwRAnP7jknYXIffLhDW7uZnsKUyRtuG9MymE5d9n7cKpsMJ3Q6uduD4QgeBr609h9C7MdkM+j1Qixkk330S1SkTTzXHv1PXLNbySf+zCw25zNK1tdBja6dvW/mUYsrtjuf7T8dg5u0v3s3Hpfuja1NnDcYr2P6tn9f+eAV577s00dM7MbXrQ42f1nT1899EFGunbDV7Q51z9Zlm/5uqLZf2G0Je/9PmyvuDqEf8loZcrYgC5ogiSIkiKABQBKIKiCIoiZBSBSmIUviZQWYz38DWBSmNM8WsClUdZUAQqkZKKtKQyCVQmgcokUJkEKpPwyGSGEIBNwGagMgmKmoHK5PP3DyNQmYScIqzZDYNUJGzYDYMRCnbDYISS3TAIQa3YDYMRJLthMAKwGwYjKHbDYISM3TAYIWc3DEZYsxsGI2zYDYMRCnY/YISS3Q8IIVuxCSVCkFxC3NJFAnA7CiUobkehhGcmx3kbHj5v4oVvx/3fUXwUvf4Elgtj+A==",
+      "metrics": {
+        "measured_spm": 0,
+        "measured_mw": 0.112,
+        "ups_ms": 0.0,
+        "bottleneck": "heavy oil output jam stalls refinery"
+      }
+    },
+    {
+      "id": "14_bot_charging_starvation",
+      "split": "pathology",
+      "title": "14_bot_charging_starvation",
+      "blueprint": "0eNqtkttugzAMQP/FzzBxl8ivVBMK4LXWQkKTgFZV/PscQG21tm+TkOI42D4ncIVWTTha0h7EFcjjAOIhF4GSLSrOpUXTGt90J2mPpI+N89LO0pPR/NKM1oVIlFVWF3Vd5kWW5mkWAWpPntCBOFy3zaXR09CiBZFGoOWA3Nya1ozGhnmjcbR2ZZwfEHkSwSUsS7TSbY2oD8d7sTJHcp66OHQJLc6TVDyHj7Sxg1Rwr+VS3ZCemcTYy9brvmMg1uq+QfDUzkzhUsokWT4XfqIn/uzGP0rnaMZ4tGamHm3cndC9sEmTj3L1CcF7I7JGx6OSHv/bpkje6+T3z4HnifnfexT17hEC5tkLmi9SXLWSOexCwWZ3yx9eOz7QsZzuMdwVQzLpM2dx43RTy4b7P/gHMatWwKwKsssv4wn55A==",
+      "metrics": {
+        "measured_spm": 0,
+        "measured_mw": 6.782,
+        "ups_ms": 0.0,
+        "bottleneck": "single distant roboport charging queue collapse"
+      }
+    },
+    {
+      "id": "15_saturated_inserter",
+      "split": "pathology",
+      "title": "15_saturated_inserter",
+      "blueprint": "0eNrNleFugyAUhd+F37gIalt9lWVpUG9WMkQG2KwxvvuutXF2ravLssTEHwicw/nuJdqSXDVgrNSeZC2RHiqSTeYoUSIHhXMs2TvhGys8lHupHVgPFtePYJ2sNcmSDU/jNE2imLOIcUpAe+klOJI9t8PLaa+bKkdZxijRogL0Fc5BlSupX4NKFAepIYjQ1tQOxb1vSz5wf/iUUHIaBh0lFgppenlRGwM2KESuAGU9wHCgLHvp5RBj67IpvDxihqDCsYKA4/b3Riicwh26tpVQpBst0EEj5xGD1/Y0WH69RZQ4L4o3koUUMzR9+eLupcOH3sDyEdZ5ABUUB3D+lnF7jTiDcgE2ChvxFwJ2h4CFYTgHEY0Qk+Z/I9hdE5QS2zQsM37HMl5gyfjvPJNltWbR1PaOz2b0yUEUqJu/kslP7XIGoPy3K8fnurVdHp+tMf/ucf5kzfnTh/lXHZ+Fy+u/yvxscf1XGX/yx2hy1J1z335uzwC73qP7BGK9k7I=",
+      "metrics": {
+        "measured_spm": 0,
+        "measured_mw": 13.298,
+        "ups_ms": 0.0,
+        "bottleneck": "basic inserter throughput cap"
+      }
+    },
+    {
+      "id": "16_unpowered_corner",
+      "split": "pathology",
+      "title": "16_unpowered_corner",
+      "blueprint": "0eNrtlmtPgzAUhv9LPxcDBZaMv2IMKd2JNvaCvUzJwn/3wNSpW4aJ4dP6hUvpeZ/TQp5wIJ2K0DtpAmkORAbQpPk2RoniHSgcKzZtNL19BQe7VlhnwOHTPTgvrSFNvWHbaruty4oVZcEoARNkkOBJc3843gytibrDsqagxHANmOpj5wMPUwQlvfVyvsRO3nBWTskwncaRnkWwrwhs8Ly2vqvnYjyPdF7WsRG5myZ8VPbO7qIIco/BmcZrBRnDrJfIFQ7hDGOd5oqcIjDBtNLssRvrhmPk6a6kBFcjnkmDrQsbp01l48Pc/w8yj8HqedmZFxKMgKyf6v7BZpfYeX6Jruyj9EGKFdjFEltLRHA3rMBmS2zxBFoKrlZgl0vsz29tlTdeLdFjmLZ9jU2vl9AeWbACePMb/HDBEuV1SxRV0kTSRNLErWuiuq4JlidNJE0kTdy6Juo/amL6rUieSJ5InrgFT+DhHekj5M8=",
+      "metrics": {
+        "measured_spm": 24,
+        "measured_mw": 1.056,
+        "ups_ms": 0.0,
+        "bottleneck": "half labs outside internal substation reach"
+      }
+    },
+    {
+      "id": "17_sparse_long_flight",
+      "split": "pathology",
+      "title": "17_sparse_long_flight",
+      "blueprint": "0eNrNmOGOojAUhd+lv2EipSDyKpONqdjRZkvLtOCuMfPueysGcGhd0J11En8oeA73o6fthRPaiIZVmssa5SfEa1aifHAsQIJumIBj0XJtKqoNWwsld+s3wXd7e/7AtOFKojxJ8YqsVklMcBRHOEBM1rzmzKD89dT+OK5lU26YRnkUIElLBr5abVSltLWqlAGB9Tqh3yjHSYCO4Lv4CM6FtUZ8a09fxELtuKl5EVoXa/HeUAHXgVNS6ZIK1GtBKtdcHqASpY+tV/8LCjI1LX6ifBGgQjX2fsSLxcePD/gEo/rxhPqX5PvWH3f1V9QYfmBhpdWBb5kOiz0zDpoIv7TjQeKXxE/EtZJhJWjNvoDGi0Pm48STcApVVWDy34GS+UBkElCXOFNwJgvwtVX9Y7LoBlk6nyyZRFZyAKD6+DSy5QNzKr0Zwj0reUHF08iyB6bXTTKw2TaF1T2NbfXATLvJ1tQ2kM+LY7R4YKbdJIM+AHiextX3DoDFyo3gcheWtNhzycJ4TJVFF6q4pdKs4FW3V+0Y1eGvPYMm568xPdjxLOG7YCF+hDl2MBMv8KDZYO8NjJx/BJfZZ9azYP3GBajOdRl2nnAtZnf81b2D9+MBZHLLbEigSKjUUWffVLxRU4dcGqbB3VHl6rrKLddtURbW5UymOmfxTOf5G21Ghpdweab3BpRE1wGlTa1K6loev2dQl3cEtWOeHdRPvZkzqsF1rK8mu0OAvdnOZmf7AvbXBK5mZ3uiM17cn+3zJVye/eILD4a3ojxp3//SnGLvw9s9Cyq5e0H1z+LuQcCZWF+rPlbhgcrXBo9V8UDlazHHKjJQ+du3sS4Z6Dyt0ViUDkTOrmMsWfqmMJ6/PZFpmwjutyfTbCCH5//63mcQ4qwumeRxeafg8UgneWRp5wE36g9aIQWG",
+      "metrics": {
+        "measured_spm": 12,
+        "measured_mw": 18.226,
+        "ups_ms": 0.0,
+        "bottleneck": "long bot flight energy / sparse area"
+      }
+    },
+    {
+      "id": "18_train_unload_cap",
+      "split": "pathology",
+      "title": "18_train_unload_cap",
+      "blueprint": "0eNrVlOGOoyAUhd+F3zIR1FZ9lcnGoL1rySK4gJ1pmr77XNuJtintaPbXJibKxftx4Bw9kVoN0FupPSlPRHroSHlTi4gSNSissbzyVkhdDVoZsasa0ePsAayTRpMy2/AiLYosSTlLGI8IaC+9BEfK99N1cKz00NVgSckiokUHSHUjs917ijeFvN447BqBJ/KJL24jciTl9nyOHiB8JaQIQZKVEMZClHQtJQlRsrWULETZTJRG2NbQD9Fi44v9RBfXrz7J3Tj93S+t0bRXwgO2/x2EwmWwrI3thCJzH7bpSuoDCjH2eOXMI/TaedH8IWUckcYMY9DSPI7Pv854PerfTvovcaPOm/5RfsJn+TtpobnOpQFgPh/rUKOUy5sPQL554UwxIaR2YD3WHg80f8u+Nb1l96oYDzBZfGM3gKLNHpwPcItbbgjEFqjj8Up189clnIOuVlK3tBPNXmqgSWABfr8A4mU/pagFYenHHrdJnsatt2Y3oKYD6qAdPiug/F+Sl4SS9yx2LFlyiunKU0yXecyznzye/w2/hfP0RQynuPAnqM1KZ2di+n86u13iLLvf5I/O5gud5bfcUeIXm+lyug==",
+      "metrics": {
+        "measured_spm": 0,
+        "measured_mw": 4.474,
+        "ups_ms": 0.0,
+        "bottleneck": "one train inserter starves downstream"
+      }
+    }
+  ]
+}
