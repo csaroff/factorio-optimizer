@@ -9,3 +9,10 @@ factorio-layout = { path = "../factorio-layout" }
 factorio-eval = { path = "../factorio-eval" }
 bytemuck.workspace = true
 thiserror.workspace = true
+
+[build-dependencies]
+cc.workspace = true
+
+[dev-dependencies]
+rand.workspace = true
+rand_chacha.workspace = true
