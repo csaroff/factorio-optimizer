@@ -1,0 +1,3171 @@
+{
+  "metadata": {
+    "factorio_version": "2.1.25",
+    "extracted_at": "2026-12-17T07:26:18Z",
+    "base_only": true,
+    "mods_enabled": [
+      "base"
+    ],
+    "disabled_official_mods": [
+      "space-age",
+      "quality",
+      "elevated-rails",
+      "recycler"
+    ],
+    "source_dump": "data/raw/data-raw-dump.json"
+  },
+  "entities": {
+    "assembling-machine-3": {
+      "name": "assembling-machine-3",
+      "entity_type": "assembling-machine",
+      "collision_box": [
+        [
+          -1.2,
+          -1.2
+        ],
+        [
+          1.2,
+          1.2
+        ]
+      ],
+      "tile_width": 3,
+      "tile_height": 3,
+      "crafting_speed": 1.25,
+      "energy_usage_kw": 375,
+      "drain_kw": 12.5,
+      "energy_source_type": "electric",
+      "module_slots": 4,
+      "allowed_effects": [
+        "consumption",
+        "speed",
+        "productivity",
+        "pollution",
+        "quality"
+      ],
+      "fluid_boxes": [
+        {
+          "production_type": "input",
+          "volume": 1000,
+          "pipe_connections": [
+            {
+              "position": [
+                0,
+                -1
+              ],
+              "direction": 0,
+              "flow_direction": "input"
+            }
+          ]
+        },
+        {
+          "production_type": "output",
+          "volume": 1000,
+          "pipe_connections": [
+            {
+              "position": [
+                0,
+                1
+              ],
+              "direction": 8,
+              "flow_direction": "output"
+            }
+          ]
+        }
+      ],
+      "crafting_categories": [
+        "crafting",
+        "advanced-crafting",
+        "crafting-with-fluid"
+      ]
+    },
+    "electric-furnace": {
+      "name": "electric-furnace",
+      "entity_type": "furnace",
+      "collision_box": [
+        [
+          -1.2,
+          -1.2
+        ],
+        [
+          1.2,
+          1.2
+        ]
+      ],
+      "tile_width": 3,
+      "tile_height": 3,
+      "crafting_speed": 2,
+      "energy_usage_kw": 180,
+      "drain_kw": 6.0,
+      "energy_source_type": "electric",
+      "module_slots": 2,
+      "allowed_effects": [
+        "consumption",
+        "speed",
+        "productivity",
+        "pollution",
+        "quality"
+      ],
+      "fluid_boxes": [],
+      "crafting_categories": [
+        "smelting"
+      ]
+    },
+    "chemical-plant": {
+      "name": "chemical-plant",
+      "entity_type": "assembling-machine",
+      "collision_box": [
+        [
+          -1.2,
+          -1.2
+        ],
+        [
+          1.2,
+          1.2
+        ]
+      ],
+      "tile_width": 3,
+      "tile_height": 3,
+      "crafting_speed": 1,
+      "energy_usage_kw": 210,
+      "drain_kw": 7.0,
+      "energy_source_type": "electric",
+      "module_slots": 3,
+      "allowed_effects": [
+        "consumption",
+        "speed",
+        "productivity",
+        "pollution",
+        "quality"
+      ],
+      "fluid_boxes": [
+        {
+          "production_type": "input",
+          "volume": 1000,
+          "pipe_connections": [
+            {
+              "position": [
+                -1,
+                -1
+              ],
+              "direction": 0,
+              "flow_direction": "input"
+            }
+          ]
+        },
+        {
+          "production_type": "input",
+          "volume": 1000,
+          "pipe_connections": [
+            {
+              "position": [
+                1,
+                -1
+              ],
+              "direction": 0,
+              "flow_direction": "input"
+            }
+          ]
+        },
+        {
+          "production_type": "output",
+          "volume": 100,
+          "pipe_connections": [
+            {
+              "position": [
+                -1,
+                1
+              ],
+              "direction": 8,
+              "flow_direction": "output"
+            }
+          ]
+        },
+        {
+          "production_type": "output",
+          "volume": 100,
+          "pipe_connections": [
+            {
+              "position": [
+                1,
+                1
+              ],
+              "direction": 8,
+              "flow_direction": "output"
+            }
+          ]
+        }
+      ],
+      "crafting_categories": [
+        "chemistry"
+      ]
+    },
+    "oil-refinery": {
+      "name": "oil-refinery",
+      "entity_type": "assembling-machine",
+      "collision_box": [
+        [
+          -2.2,
+          -2.2
+        ],
+        [
+          2.2,
+          2.2
+        ]
+      ],
+      "tile_width": 5,
+      "tile_height": 5,
+      "crafting_speed": 1,
+      "energy_usage_kw": 420,
+      "drain_kw": 14.0,
+      "energy_source_type": "electric",
+      "module_slots": 3,
+      "allowed_effects": [
+        "consumption",
+        "speed",
+        "productivity",
+        "pollution"
+      ],
+      "fluid_boxes": [
+        {
+          "production_type": "input",
+          "volume": 1000,
+          "pipe_connections": [
+            {
+              "position": [
+                -1,
+                2
+              ],
+              "direction": 8,
+              "flow_direction": "input"
+            }
+          ]
+        },
+        {
+          "production_type": "input",
+          "volume": 1000,
+          "pipe_connections": [
+            {
+              "position": [
+                1,
+                2
+              ],
+              "direction": 8,
+              "flow_direction": "input"
+            }
+          ]
+        },
+        {
+          "production_type": "output",
+          "volume": 100,
+          "pipe_connections": [
+            {
+              "position": [
+                -2,
+                -2
+              ],
+              "direction": 0,
+              "flow_direction": "output"
+            }
+          ]
+        },
+        {
+          "production_type": "output",
+          "volume": 100,
+          "pipe_connections": [
+            {
+              "position": [
+                0,
+                -2
+              ],
+              "direction": 0,
+              "flow_direction": "output"
+            }
+          ]
+        },
+        {
+          "production_type": "output",
+          "volume": 100,
+          "pipe_connections": [
+            {
+              "position": [
+                2,
+                -2
+              ],
+              "direction": 0,
+              "flow_direction": "output"
+            }
+          ]
+        }
+      ],
+      "crafting_categories": [
+        "oil-processing"
+      ]
+    },
+    "lab": {
+      "name": "lab",
+      "entity_type": "lab",
+      "collision_box": [
+        [
+          -1.2,
+          -1.2
+        ],
+        [
+          1.2,
+          1.2
+        ]
+      ],
+      "tile_width": 3,
+      "tile_height": 3,
+      "crafting_speed": null,
+      "energy_usage_kw": 60,
+      "drain_kw": 0.0,
+      "energy_source_type": "electric",
+      "module_slots": 2,
+      "allowed_effects": [
+        "consumption",
+        "speed",
+        "productivity",
+        "pollution"
+      ],
+      "fluid_boxes": [],
+      "researching_speed": 1
+    },
+    "beacon": {
+      "name": "beacon",
+      "entity_type": "beacon",
+      "collision_box": [
+        [
+          -1.2,
+          -1.2
+        ],
+        [
+          1.2,
+          1.2
+        ]
+      ],
+      "tile_width": 3,
+      "tile_height": 3,
+      "crafting_speed": null,
+      "energy_usage_kw": 480,
+      "drain_kw": 0.0,
+      "energy_source_type": "electric",
+      "module_slots": 2,
+      "allowed_effects": [
+        "consumption",
+        "speed",
+        "pollution"
+      ],
+      "fluid_boxes": [],
+      "supply_area_distance": 3,
+      "distribution_effectivity": 1.5,
+      "profile": [
+        1,
+        0.7071,
+        0.5773,
+        0.5,
+        0.44719999999999993,
+        0.4082,
+        0.3779,
+        0.3535,
+        0.3333,
+        0.3162,
+        0.3015,
+        0.2886,
+        0.2773,
+        0.2672,
+        0.2581,
+        0.25,
+        0.2425,
+        0.23569999999999997,
+        0.2294,
+        0.22359999999999997,
+        0.2182,
+        0.2132,
+        0.2085,
+        0.2041,
+        0.2,
+        0.1961,
+        0.1924,
+        0.1889,
+        0.1856,
+        0.1825,
+        0.1796,
+        0.1767,
+        0.174,
+        0.1714,
+        0.169,
+        0.1666,
+        0.1643,
+        0.1622,
+        0.1601,
+        0.1581,
+        0.1561,
+        0.1543,
+        0.1524,
+        0.1507,
+        0.149,
+        0.1474,
+        0.1458,
+        0.1443,
+        0.1428,
+        0.1414,
+        0.14,
+        0.1386,
+        0.1373,
+        0.136,
+        0.1348,
+        0.1336,
+        0.1324,
+        0.1313,
+        0.1301,
+        0.129,
+        0.128,
+        0.127,
+        0.1259,
+        0.125,
+        0.124,
+        0.123,
+        0.12210000000000001,
+        0.1212,
+        0.1203,
+        0.11949999999999998,
+        0.1186,
+        0.11779999999999999,
+        0.11700000000000002,
+        0.1162,
+        0.11539999999999999,
+        0.1147,
+        0.1139,
+        0.1132,
+        0.1125,
+        0.11179999999999998,
+        0.1111,
+        0.11040000000000001,
+        0.10969999999999999,
+        0.1091,
+        0.10840000000000001,
+        0.1078,
+        0.1072,
+        0.1066,
+        0.1059,
+        0.10539999999999998,
+        0.1048,
+        0.1042,
+        0.1036,
+        0.1031,
+        0.1025,
+        0.10200000000000001,
+        0.1015,
+        0.101,
+        0.1005,
+        0.1
+      ],
+      "distribution_effectivity_bonus_per_quality_level": 0.2
+    },
+    "substation": {
+      "name": "substation",
+      "entity_type": "electric-pole",
+      "collision_box": [
+        [
+          -0.7,
+          -0.7
+        ],
+        [
+          0.7,
+          0.7
+        ]
+      ],
+      "tile_width": 2,
+      "tile_height": 2,
+      "crafting_speed": null,
+      "energy_usage_kw": 0.0,
+      "drain_kw": 0.0,
+      "energy_source_type": null,
+      "module_slots": 0,
+      "allowed_effects": [],
+      "fluid_boxes": [],
+      "supply_area_distance": 9,
+      "maximum_wire_distance": 18
+    },
+    "roboport": {
+      "name": "roboport",
+      "entity_type": "roboport",
+      "collision_box": [
+        [
+          -1.7,
+          -1.7
+        ],
+        [
+          1.7,
+          1.7
+        ]
+      ],
+      "tile_width": 4,
+      "tile_height": 4,
+      "crafting_speed": null,
+      "energy_usage_kw": 50,
+      "drain_kw": 0.0,
+      "energy_source_type": "electric",
+      "module_slots": 0,
+      "allowed_effects": [],
+      "fluid_boxes": [],
+      "logistics_radius": 25,
+      "construction_radius": 55,
+      "charging_offsets": [
+        [
+          -1.5,
+          -1
+        ],
+        [
+          1.5,
+          -1
+        ],
+        [
+          1.5,
+          1
+        ],
+        [
+          -1.5,
+          1
+        ]
+      ],
+      "charging_energy_kw": 500,
+      "recharge_minimum_kj": 40000,
+      "robot_slots_count": 7
+    },
+    "logistic-robot": {
+      "name": "logistic-robot",
+      "entity_type": "logistic-robot",
+      "collision_box": [
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          0
+        ]
+      ],
+      "tile_width": 0,
+      "tile_height": 0,
+      "crafting_speed": null,
+      "energy_usage_kw": 0.0,
+      "drain_kw": 0.0,
+      "energy_source_type": null,
+      "module_slots": 0,
+      "allowed_effects": [],
+      "fluid_boxes": [],
+      "speed": 0.05,
+      "max_payload_size": 1,
+      "max_energy_kj": 1500,
+      "energy_per_move_kj": 5
+    },
+    "passive-provider-chest": {
+      "name": "passive-provider-chest",
+      "entity_type": "logistic-container",
+      "collision_box": [
+        [
+          -0.35,
+          -0.35
+        ],
+        [
+          0.35,
+          0.35
+        ]
+      ],
+      "tile_width": 1,
+      "tile_height": 1,
+      "crafting_speed": null,
+      "energy_usage_kw": 0.0,
+      "drain_kw": 0.0,
+      "energy_source_type": null,
+      "module_slots": 0,
+      "allowed_effects": [],
+      "fluid_boxes": [],
+      "inventory_size": 48
+    },
+    "active-provider-chest": {
+      "name": "active-provider-chest",
+      "entity_type": "logistic-container",
+      "collision_box": [
+        [
+          -0.35,
+          -0.35
+        ],
+        [
+          0.35,
+          0.35
+        ]
+      ],
+      "tile_width": 1,
+      "tile_height": 1,
+      "crafting_speed": null,
+      "energy_usage_kw": 0.0,
+      "drain_kw": 0.0,
+      "energy_source_type": null,
+      "module_slots": 0,
+      "allowed_effects": [],
+      "fluid_boxes": [],
+      "inventory_size": 48
+    },
+    "requester-chest": {
+      "name": "requester-chest",
+      "entity_type": "logistic-container",
+      "collision_box": [
+        [
+          -0.35,
+          -0.35
+        ],
+        [
+          0.35,
+          0.35
+        ]
+      ],
+      "tile_width": 1,
+      "tile_height": 1,
+      "crafting_speed": null,
+      "energy_usage_kw": 0.0,
+      "drain_kw": 0.0,
+      "energy_source_type": null,
+      "module_slots": 0,
+      "allowed_effects": [],
+      "fluid_boxes": [],
+      "inventory_size": 48
+    },
+    "buffer-chest": {
+      "name": "buffer-chest",
+      "entity_type": "logistic-container",
+      "collision_box": [
+        [
+          -0.35,
+          -0.35
+        ],
+        [
+          0.35,
+          0.35
+        ]
+      ],
+      "tile_width": 1,
+      "tile_height": 1,
+      "crafting_speed": null,
+      "energy_usage_kw": 0.0,
+      "drain_kw": 0.0,
+      "energy_source_type": null,
+      "module_slots": 0,
+      "allowed_effects": [],
+      "fluid_boxes": [],
+      "inventory_size": 48
+    },
+    "storage-chest": {
+      "name": "storage-chest",
+      "entity_type": "logistic-container",
+      "collision_box": [
+        [
+          -0.35,
+          -0.35
+        ],
+        [
+          0.35,
+          0.35
+        ]
+      ],
+      "tile_width": 1,
+      "tile_height": 1,
+      "crafting_speed": null,
+      "energy_usage_kw": 0.0,
+      "drain_kw": 0.0,
+      "energy_source_type": null,
+      "module_slots": 0,
+      "allowed_effects": [],
+      "fluid_boxes": [],
+      "inventory_size": 48
+    },
+    "steel-chest": {
+      "name": "steel-chest",
+      "entity_type": "container",
+      "collision_box": [
+        [
+          -0.35,
+          -0.35
+        ],
+        [
+          0.35,
+          0.35
+        ]
+      ],
+      "tile_width": 1,
+      "tile_height": 1,
+      "crafting_speed": null,
+      "energy_usage_kw": 0.0,
+      "drain_kw": 0.0,
+      "energy_source_type": null,
+      "module_slots": 0,
+      "allowed_effects": [],
+      "fluid_boxes": [],
+      "inventory_size": 48
+    },
+    "iron-chest": {
+      "name": "iron-chest",
+      "entity_type": "container",
+      "collision_box": [
+        [
+          -0.35,
+          -0.35
+        ],
+        [
+          0.35,
+          0.35
+        ]
+      ],
+      "tile_width": 1,
+      "tile_height": 1,
+      "crafting_speed": null,
+      "energy_usage_kw": 0.0,
+      "drain_kw": 0.0,
+      "energy_source_type": null,
+      "module_slots": 0,
+      "allowed_effects": [],
+      "fluid_boxes": [],
+      "inventory_size": 32
+    },
+    "wooden-chest": {
+      "name": "wooden-chest",
+      "entity_type": "container",
+      "collision_box": [
+        [
+          -0.35,
+          -0.35
+        ],
+        [
+          0.35,
+          0.35
+        ]
+      ],
+      "tile_width": 1,
+      "tile_height": 1,
+      "crafting_speed": null,
+      "energy_usage_kw": 0.0,
+      "drain_kw": 0.0,
+      "energy_source_type": null,
+      "module_slots": 0,
+      "allowed_effects": [],
+      "fluid_boxes": [],
+      "inventory_size": 16
+    },
+    "inserter": {
+      "name": "inserter",
+      "entity_type": "inserter",
+      "collision_box": [
+        [
+          -0.15,
+          -0.15
+        ],
+        [
+          0.15,
+          0.15
+        ]
+      ],
+      "tile_width": 1,
+      "tile_height": 1,
+      "crafting_speed": null,
+      "energy_usage_kw": 0.0,
+      "drain_kw": 0.4,
+      "energy_source_type": "electric",
+      "module_slots": 0,
+      "allowed_effects": [],
+      "fluid_boxes": [],
+      "extension_speed": 0.035,
+      "rotation_speed": 0.014000000000000002,
+      "base_stack_size": 1,
+      "stack_size_bonus": 0,
+      "bulk": false
+    },
+    "fast-inserter": {
+      "name": "fast-inserter",
+      "entity_type": "inserter",
+      "collision_box": [
+        [
+          -0.15,
+          -0.15
+        ],
+        [
+          0.15,
+          0.15
+        ]
+      ],
+      "tile_width": 1,
+      "tile_height": 1,
+      "crafting_speed": null,
+      "energy_usage_kw": 0.0,
+      "drain_kw": 0.5,
+      "energy_source_type": "electric",
+      "module_slots": 0,
+      "allowed_effects": [],
+      "fluid_boxes": [],
+      "extension_speed": 0.1,
+      "rotation_speed": 0.04,
+      "base_stack_size": 1,
+      "stack_size_bonus": 0,
+      "bulk": false
+    },
+    "long-handed-inserter": {
+      "name": "long-handed-inserter",
+      "entity_type": "inserter",
+      "collision_box": [
+        [
+          -0.15,
+          -0.15
+        ],
+        [
+          0.15,
+          0.15
+        ]
+      ],
+      "tile_width": 1,
+      "tile_height": 1,
+      "crafting_speed": null,
+      "energy_usage_kw": 0.0,
+      "drain_kw": 0.4,
+      "energy_source_type": "electric",
+      "module_slots": 0,
+      "allowed_effects": [],
+      "fluid_boxes": [],
+      "extension_speed": 0.05,
+      "rotation_speed": 0.02,
+      "base_stack_size": 1,
+      "stack_size_bonus": 0,
+      "bulk": false,
+      "hand_size": 1.5
+    },
+    "bulk-inserter": {
+      "name": "bulk-inserter",
+      "entity_type": "inserter",
+      "collision_box": [
+        [
+          -0.15,
+          -0.15
+        ],
+        [
+          0.15,
+          0.15
+        ]
+      ],
+      "tile_width": 1,
+      "tile_height": 1,
+      "crafting_speed": null,
+      "energy_usage_kw": 0.0,
+      "drain_kw": 1,
+      "energy_source_type": "electric",
+      "module_slots": 0,
+      "allowed_effects": [],
+      "fluid_boxes": [],
+      "extension_speed": 0.1,
+      "rotation_speed": 0.04,
+      "base_stack_size": 1,
+      "stack_size_bonus": 0,
+      "bulk": true
+    },
+    "transport-belt": {
+      "name": "transport-belt",
+      "entity_type": "transport-belt",
+      "collision_box": [
+        [
+          -0.4,
+          -0.4
+        ],
+        [
+          0.4,
+          0.4
+        ]
+      ],
+      "tile_width": 1,
+      "tile_height": 1,
+      "crafting_speed": null,
+      "energy_usage_kw": 0.0,
+      "drain_kw": 0.0,
+      "energy_source_type": null,
+      "module_slots": 0,
+      "allowed_effects": [],
+      "fluid_boxes": [],
+      "speed": 0.03125,
+      "items_per_second": 15.0,
+      "items_per_second_per_lane": 7.5
+    },
+    "fast-transport-belt": {
+      "name": "fast-transport-belt",
+      "entity_type": "transport-belt",
+      "collision_box": [
+        [
+          -0.4,
+          -0.4
+        ],
+        [
+          0.4,
+          0.4
+        ]
+      ],
+      "tile_width": 1,
+      "tile_height": 1,
+      "crafting_speed": null,
+      "energy_usage_kw": 0.0,
+      "drain_kw": 0.0,
+      "energy_source_type": null,
+      "module_slots": 0,
+      "allowed_effects": [],
+      "fluid_boxes": [],
+      "speed": 0.0625,
+      "items_per_second": 30.0,
+      "items_per_second_per_lane": 15.0
+    },
+    "express-transport-belt": {
+      "name": "express-transport-belt",
+      "entity_type": "transport-belt",
+      "collision_box": [
+        [
+          -0.4,
+          -0.4
+        ],
+        [
+          0.4,
+          0.4
+        ]
+      ],
+      "tile_width": 1,
+      "tile_height": 1,
+      "crafting_speed": null,
+      "energy_usage_kw": 0.0,
+      "drain_kw": 0.0,
+      "energy_source_type": null,
+      "module_slots": 0,
+      "allowed_effects": [],
+      "fluid_boxes": [],
+      "speed": 0.09375,
+      "items_per_second": 45.0,
+      "items_per_second_per_lane": 22.5
+    },
+    "underground-belt": {
+      "name": "underground-belt",
+      "entity_type": "underground-belt",
+      "collision_box": [
+        [
+          -0.4,
+          -0.4
+        ],
+        [
+          0.4,
+          0.4
+        ]
+      ],
+      "tile_width": 1,
+      "tile_height": 1,
+      "crafting_speed": null,
+      "energy_usage_kw": 0.0,
+      "drain_kw": 0.0,
+      "energy_source_type": null,
+      "module_slots": 0,
+      "allowed_effects": [],
+      "fluid_boxes": [],
+      "speed": 0.03125,
+      "items_per_second": 15.0,
+      "items_per_second_per_lane": 7.5,
+      "max_distance": 5
+    },
+    "fast-underground-belt": {
+      "name": "fast-underground-belt",
+      "entity_type": "underground-belt",
+      "collision_box": [
+        [
+          -0.4,
+          -0.4
+        ],
+        [
+          0.4,
+          0.4
+        ]
+      ],
+      "tile_width": 1,
+      "tile_height": 1,
+      "crafting_speed": null,
+      "energy_usage_kw": 0.0,
+      "drain_kw": 0.0,
+      "energy_source_type": null,
+      "module_slots": 0,
+      "allowed_effects": [],
+      "fluid_boxes": [],
+      "speed": 0.0625,
+      "items_per_second": 30.0,
+      "items_per_second_per_lane": 15.0,
+      "max_distance": 7
+    },
+    "express-underground-belt": {
+      "name": "express-underground-belt",
+      "entity_type": "underground-belt",
+      "collision_box": [
+        [
+          -0.4,
+          -0.4
+        ],
+        [
+          0.4,
+          0.4
+        ]
+      ],
+      "tile_width": 1,
+      "tile_height": 1,
+      "crafting_speed": null,
+      "energy_usage_kw": 0.0,
+      "drain_kw": 0.0,
+      "energy_source_type": null,
+      "module_slots": 0,
+      "allowed_effects": [],
+      "fluid_boxes": [],
+      "speed": 0.09375,
+      "items_per_second": 45.0,
+      "items_per_second_per_lane": 22.5,
+      "max_distance": 9
+    },
+    "splitter": {
+      "name": "splitter",
+      "entity_type": "splitter",
+      "collision_box": [
+        [
+          -0.9,
+          -0.4
+        ],
+        [
+          0.9,
+          0.4
+        ]
+      ],
+      "tile_width": 2,
+      "tile_height": 1,
+      "crafting_speed": null,
+      "energy_usage_kw": 0.0,
+      "drain_kw": 0.0,
+      "energy_source_type": null,
+      "module_slots": 0,
+      "allowed_effects": [],
+      "fluid_boxes": [],
+      "speed": 0.03125,
+      "items_per_second": 15.0,
+      "items_per_second_per_lane": 7.5
+    },
+    "fast-splitter": {
+      "name": "fast-splitter",
+      "entity_type": "splitter",
+      "collision_box": [
+        [
+          -0.9,
+          -0.4
+        ],
+        [
+          0.9,
+          0.4
+        ]
+      ],
+      "tile_width": 2,
+      "tile_height": 1,
+      "crafting_speed": null,
+      "energy_usage_kw": 0.0,
+      "drain_kw": 0.0,
+      "energy_source_type": null,
+      "module_slots": 0,
+      "allowed_effects": [],
+      "fluid_boxes": [],
+      "speed": 0.0625,
+      "items_per_second": 30.0,
+      "items_per_second_per_lane": 15.0
+    },
+    "express-splitter": {
+      "name": "express-splitter",
+      "entity_type": "splitter",
+      "collision_box": [
+        [
+          -0.9,
+          -0.4
+        ],
+        [
+          0.9,
+          0.4
+        ]
+      ],
+      "tile_width": 2,
+      "tile_height": 1,
+      "crafting_speed": null,
+      "energy_usage_kw": 0.0,
+      "drain_kw": 0.0,
+      "energy_source_type": null,
+      "module_slots": 0,
+      "allowed_effects": [],
+      "fluid_boxes": [],
+      "speed": 0.09375,
+      "items_per_second": 45.0,
+      "items_per_second_per_lane": 22.5
+    },
+    "pipe": {
+      "name": "pipe",
+      "entity_type": "pipe",
+      "collision_box": [
+        [
+          -0.29,
+          -0.29
+        ],
+        [
+          0.29,
+          0.29
+        ]
+      ],
+      "tile_width": 1,
+      "tile_height": 1,
+      "crafting_speed": null,
+      "energy_usage_kw": 0.0,
+      "drain_kw": 0.0,
+      "energy_source_type": null,
+      "module_slots": 0,
+      "allowed_effects": [],
+      "fluid_boxes": [
+        {
+          "production_type": null,
+          "volume": 100,
+          "pipe_connections": [
+            {
+              "position": [
+                0,
+                0
+              ],
+              "direction": 0
+            },
+            {
+              "position": [
+                0,
+                0
+              ],
+              "direction": 4
+            },
+            {
+              "position": [
+                0,
+                0
+              ],
+              "direction": 8
+            },
+            {
+              "position": [
+                0,
+                0
+              ],
+              "direction": 12
+            }
+          ]
+        }
+      ]
+    },
+    "pipe-to-ground": {
+      "name": "pipe-to-ground",
+      "entity_type": "pipe-to-ground",
+      "collision_box": [
+        [
+          -0.29,
+          -0.29
+        ],
+        [
+          0.29,
+          0.2
+        ]
+      ],
+      "tile_width": 1,
+      "tile_height": 1,
+      "crafting_speed": null,
+      "energy_usage_kw": 0.0,
+      "drain_kw": 0.0,
+      "energy_source_type": null,
+      "module_slots": 0,
+      "allowed_effects": [],
+      "fluid_boxes": [
+        {
+          "production_type": null,
+          "volume": 100,
+          "pipe_connections": [
+            {
+              "position": [
+                0,
+                0
+              ],
+              "direction": 0
+            },
+            {
+              "position": [
+                0,
+                0
+              ],
+              "direction": 8,
+              "connection_type": "underground",
+              "max_underground_distance": 10
+            }
+          ]
+        }
+      ]
+    },
+    "pump": {
+      "name": "pump",
+      "entity_type": "pump",
+      "collision_box": [
+        [
+          -0.29,
+          -0.9
+        ],
+        [
+          0.29,
+          0.9
+        ]
+      ],
+      "tile_width": 1,
+      "tile_height": 2,
+      "crafting_speed": null,
+      "energy_usage_kw": 29,
+      "drain_kw": 1,
+      "energy_source_type": "electric",
+      "module_slots": 0,
+      "allowed_effects": [],
+      "fluid_boxes": [
+        {
+          "production_type": null,
+          "volume": 400,
+          "pipe_connections": [
+            {
+              "position": [
+                0,
+                -0.5
+              ],
+              "direction": 0,
+              "flow_direction": "output"
+            },
+            {
+              "position": [
+                0,
+                0.5
+              ],
+              "direction": 8,
+              "flow_direction": "input"
+            }
+          ]
+        }
+      ],
+      "pumping_speed": 20
+    },
+    "storage-tank": {
+      "name": "storage-tank",
+      "entity_type": "storage-tank",
+      "collision_box": [
+        [
+          -1.3,
+          -1.3
+        ],
+        [
+          1.3,
+          1.3
+        ]
+      ],
+      "tile_width": 3,
+      "tile_height": 3,
+      "crafting_speed": null,
+      "energy_usage_kw": 0.0,
+      "drain_kw": 0.0,
+      "energy_source_type": null,
+      "module_slots": 0,
+      "allowed_effects": [],
+      "fluid_boxes": [
+        {
+          "production_type": null,
+          "volume": 25000,
+          "pipe_connections": [
+            {
+              "position": [
+                -1,
+                -1
+              ],
+              "direction": 0
+            },
+            {
+              "position": [
+                1,
+                1
+              ],
+              "direction": 4
+            },
+            {
+              "position": [
+                1,
+                1
+              ],
+              "direction": 8
+            },
+            {
+              "position": [
+                -1,
+                -1
+              ],
+              "direction": 12
+            }
+          ]
+        }
+      ]
+    },
+    "straight-rail": {
+      "name": "straight-rail",
+      "entity_type": "straight-rail",
+      "collision_box": [
+        [
+          -1,
+          -1
+        ],
+        [
+          1,
+          1
+        ]
+      ],
+      "tile_width": 2,
+      "tile_height": 2,
+      "crafting_speed": null,
+      "energy_usage_kw": 0.0,
+      "drain_kw": 0.0,
+      "energy_source_type": null,
+      "module_slots": 0,
+      "allowed_effects": [],
+      "fluid_boxes": []
+    },
+    "curved-rail-a": {
+      "name": "curved-rail-a",
+      "entity_type": "curved-rail-a",
+      "collision_box": [
+        [
+          -0.75,
+          -2.516
+        ],
+        [
+          0.75,
+          2.516
+        ]
+      ],
+      "tile_width": 2,
+      "tile_height": 6,
+      "crafting_speed": null,
+      "energy_usage_kw": 0.0,
+      "drain_kw": 0.0,
+      "energy_source_type": null,
+      "module_slots": 0,
+      "allowed_effects": [],
+      "fluid_boxes": []
+    },
+    "curved-rail-b": {
+      "name": "curved-rail-b",
+      "entity_type": "curved-rail-b",
+      "collision_box": [
+        [
+          -0.75,
+          -2.441
+        ],
+        [
+          0.75,
+          2.441
+        ]
+      ],
+      "tile_width": 2,
+      "tile_height": 5,
+      "crafting_speed": null,
+      "energy_usage_kw": 0.0,
+      "drain_kw": 0.0,
+      "energy_source_type": null,
+      "module_slots": 0,
+      "allowed_effects": [],
+      "fluid_boxes": []
+    },
+    "half-diagonal-rail": {
+      "name": "half-diagonal-rail",
+      "entity_type": "half-diagonal-rail",
+      "collision_box": [
+        [
+          -0.75,
+          -2.236
+        ],
+        [
+          0.75,
+          2.236
+        ]
+      ],
+      "tile_width": 2,
+      "tile_height": 2,
+      "crafting_speed": null,
+      "energy_usage_kw": 0.0,
+      "drain_kw": 0.0,
+      "energy_source_type": null,
+      "module_slots": 0,
+      "allowed_effects": [],
+      "fluid_boxes": []
+    },
+    "train-stop": {
+      "name": "train-stop",
+      "entity_type": "train-stop",
+      "collision_box": [
+        [
+          -0.5,
+          -0.5
+        ],
+        [
+          0.5,
+          0.5
+        ]
+      ],
+      "tile_width": 2,
+      "tile_height": 2,
+      "crafting_speed": null,
+      "energy_usage_kw": 0.0,
+      "drain_kw": 0.0,
+      "energy_source_type": null,
+      "module_slots": 0,
+      "allowed_effects": [],
+      "fluid_boxes": []
+    },
+    "rail-signal": {
+      "name": "rail-signal",
+      "entity_type": "rail-signal",
+      "collision_box": [
+        [
+          -0.2,
+          -0.2
+        ],
+        [
+          0.2,
+          0.2
+        ]
+      ],
+      "tile_width": 1,
+      "tile_height": 1,
+      "crafting_speed": null,
+      "energy_usage_kw": 0.0,
+      "drain_kw": 0.0,
+      "energy_source_type": null,
+      "module_slots": 0,
+      "allowed_effects": [],
+      "fluid_boxes": []
+    },
+    "rail-chain-signal": {
+      "name": "rail-chain-signal",
+      "entity_type": "rail-chain-signal",
+      "collision_box": [
+        [
+          -0.2,
+          -0.2
+        ],
+        [
+          0.2,
+          0.2
+        ]
+      ],
+      "tile_width": 1,
+      "tile_height": 1,
+      "crafting_speed": null,
+      "energy_usage_kw": 0.0,
+      "drain_kw": 0.0,
+      "energy_source_type": null,
+      "module_slots": 0,
+      "allowed_effects": [],
+      "fluid_boxes": []
+    },
+    "locomotive": {
+      "name": "locomotive",
+      "entity_type": "locomotive",
+      "collision_box": [
+        [
+          -0.6,
+          -2.6
+        ],
+        [
+          0.6,
+          2.6
+        ]
+      ],
+      "tile_width": 2,
+      "tile_height": 6,
+      "crafting_speed": null,
+      "energy_usage_kw": 0.0,
+      "drain_kw": 0.0,
+      "energy_source_type": "burner",
+      "module_slots": 0,
+      "allowed_effects": [],
+      "fluid_boxes": [],
+      "max_power_kw": 600,
+      "braking_force": 10
+    },
+    "cargo-wagon": {
+      "name": "cargo-wagon",
+      "entity_type": "cargo-wagon",
+      "collision_box": [
+        [
+          -0.6,
+          -2.4
+        ],
+        [
+          0.6,
+          2.4
+        ]
+      ],
+      "tile_width": 2,
+      "tile_height": 5,
+      "crafting_speed": null,
+      "energy_usage_kw": 0.0,
+      "drain_kw": 0.0,
+      "energy_source_type": null,
+      "module_slots": 0,
+      "allowed_effects": [],
+      "fluid_boxes": [],
+      "inventory_size": 40,
+      "braking_force": 3
+    },
+    "arithmetic-combinator": {
+      "name": "arithmetic-combinator",
+      "entity_type": "arithmetic-combinator",
+      "collision_box": [
+        [
+          -0.35,
+          -0.65
+        ],
+        [
+          0.35,
+          0.65
+        ]
+      ],
+      "tile_width": 1,
+      "tile_height": 2,
+      "crafting_speed": null,
+      "energy_usage_kw": 1,
+      "drain_kw": 0.0,
+      "energy_source_type": "electric",
+      "module_slots": 0,
+      "allowed_effects": [],
+      "fluid_boxes": []
+    },
+    "decider-combinator": {
+      "name": "decider-combinator",
+      "entity_type": "decider-combinator",
+      "collision_box": [
+        [
+          -0.35,
+          -0.65
+        ],
+        [
+          0.35,
+          0.65
+        ]
+      ],
+      "tile_width": 1,
+      "tile_height": 2,
+      "crafting_speed": null,
+      "energy_usage_kw": 1,
+      "drain_kw": 0.0,
+      "energy_source_type": "electric",
+      "module_slots": 0,
+      "allowed_effects": [],
+      "fluid_boxes": []
+    },
+    "constant-combinator": {
+      "name": "constant-combinator",
+      "entity_type": "constant-combinator",
+      "collision_box": [
+        [
+          -0.35,
+          -0.35
+        ],
+        [
+          0.35,
+          0.35
+        ]
+      ],
+      "tile_width": 1,
+      "tile_height": 1,
+      "crafting_speed": null,
+      "energy_usage_kw": 0.0,
+      "drain_kw": 0.0,
+      "energy_source_type": null,
+      "module_slots": 0,
+      "allowed_effects": [],
+      "fluid_boxes": []
+    },
+    "selector-combinator": {
+      "name": "selector-combinator",
+      "entity_type": "selector-combinator",
+      "collision_box": [
+        [
+          -0.35,
+          -0.65
+        ],
+        [
+          0.35,
+          0.65
+        ]
+      ],
+      "tile_width": 1,
+      "tile_height": 2,
+      "crafting_speed": null,
+      "energy_usage_kw": 1,
+      "drain_kw": 0.0,
+      "energy_source_type": "electric",
+      "module_slots": 0,
+      "allowed_effects": [],
+      "fluid_boxes": []
+    }
+  },
+  "modules": {
+    "productivity-module-2": {
+      "name": "productivity-module-2",
+      "category": "productivity",
+      "tier": 2,
+      "stack_size": 50,
+      "speed": -0.1,
+      "productivity": 0.06,
+      "consumption": 0.6,
+      "pollution": 0.07,
+      "effect": {
+        "productivity": 0.06,
+        "consumption": 0.6,
+        "pollution": 0.07,
+        "speed": -0.1
+      }
+    },
+    "speed-module-2": {
+      "name": "speed-module-2",
+      "category": "speed",
+      "tier": 2,
+      "stack_size": 50,
+      "speed": 0.3,
+      "productivity": 0.0,
+      "consumption": 0.6,
+      "pollution": 0.0,
+      "effect": {
+        "speed": 0.3,
+        "consumption": 0.6,
+        "quality": -0.015
+      }
+    },
+    "efficiency-module-2": {
+      "name": "efficiency-module-2",
+      "category": "efficiency",
+      "tier": 2,
+      "stack_size": 50,
+      "speed": 0.0,
+      "productivity": 0.0,
+      "consumption": -0.4,
+      "pollution": 0.0,
+      "effect": {
+        "consumption": -0.4
+      }
+    }
+  },
+  "recipes": {
+    "advanced-circuit": {
+      "name": "advanced-circuit",
+      "category": "crafting",
+      "energy_required": 6,
+      "ingredients": [
+        {
+          "name": "electronic-circuit",
+          "amount": 2,
+          "type": "item"
+        },
+        {
+          "name": "plastic-bar",
+          "amount": 2,
+          "type": "item"
+        },
+        {
+          "name": "copper-cable",
+          "amount": 4,
+          "type": "item"
+        }
+      ],
+      "results": [
+        {
+          "name": "advanced-circuit",
+          "amount": 1,
+          "probability": 1.0,
+          "type": "item"
+        }
+      ],
+      "allow_productivity": true
+    },
+    "advanced-oil-processing": {
+      "name": "advanced-oil-processing",
+      "category": "oil-processing",
+      "energy_required": 5,
+      "ingredients": [
+        {
+          "name": "water",
+          "amount": 50,
+          "type": "fluid"
+        },
+        {
+          "name": "crude-oil",
+          "amount": 100,
+          "type": "fluid"
+        }
+      ],
+      "results": [
+        {
+          "name": "heavy-oil",
+          "amount": 25,
+          "probability": 1.0,
+          "type": "fluid"
+        },
+        {
+          "name": "light-oil",
+          "amount": 45,
+          "probability": 1.0,
+          "type": "fluid"
+        },
+        {
+          "name": "petroleum-gas",
+          "amount": 55,
+          "probability": 1.0,
+          "type": "fluid"
+        }
+      ],
+      "allow_productivity": true
+    },
+    "automation-science-pack": {
+      "name": "automation-science-pack",
+      "category": "crafting",
+      "energy_required": 5,
+      "ingredients": [
+        {
+          "name": "copper-plate",
+          "amount": 1,
+          "type": "item"
+        },
+        {
+          "name": "iron-gear-wheel",
+          "amount": 1,
+          "type": "item"
+        }
+      ],
+      "results": [
+        {
+          "name": "automation-science-pack",
+          "amount": 1,
+          "probability": 1.0,
+          "type": "item"
+        }
+      ],
+      "allow_productivity": true
+    },
+    "basic-oil-processing": {
+      "name": "basic-oil-processing",
+      "category": "oil-processing",
+      "energy_required": 5,
+      "ingredients": [
+        {
+          "name": "crude-oil",
+          "amount": 100,
+          "type": "fluid"
+        }
+      ],
+      "results": [
+        {
+          "name": "petroleum-gas",
+          "amount": 45,
+          "probability": 1.0,
+          "type": "fluid"
+        }
+      ],
+      "allow_productivity": true
+    },
+    "battery": {
+      "name": "battery",
+      "category": "chemistry",
+      "energy_required": 4,
+      "ingredients": [
+        {
+          "name": "sulfuric-acid",
+          "amount": 20,
+          "type": "fluid"
+        },
+        {
+          "name": "iron-plate",
+          "amount": 1,
+          "type": "item"
+        },
+        {
+          "name": "copper-plate",
+          "amount": 1,
+          "type": "item"
+        }
+      ],
+      "results": [
+        {
+          "name": "battery",
+          "amount": 1,
+          "probability": 1.0,
+          "type": "item"
+        }
+      ],
+      "allow_productivity": true
+    },
+    "chemical-science-pack": {
+      "name": "chemical-science-pack",
+      "category": "crafting",
+      "energy_required": 24,
+      "ingredients": [
+        {
+          "name": "engine-unit",
+          "amount": 2,
+          "type": "item"
+        },
+        {
+          "name": "advanced-circuit",
+          "amount": 3,
+          "type": "item"
+        },
+        {
+          "name": "sulfur",
+          "amount": 1,
+          "type": "item"
+        }
+      ],
+      "results": [
+        {
+          "name": "chemical-science-pack",
+          "amount": 2,
+          "probability": 1.0,
+          "type": "item"
+        }
+      ],
+      "allow_productivity": true
+    },
+    "copper-cable": {
+      "name": "copper-cable",
+      "category": "crafting",
+      "energy_required": 0.5,
+      "ingredients": [
+        {
+          "name": "copper-plate",
+          "amount": 1,
+          "type": "item"
+        }
+      ],
+      "results": [
+        {
+          "name": "copper-cable",
+          "amount": 2,
+          "probability": 1.0,
+          "type": "item"
+        }
+      ],
+      "allow_productivity": true
+    },
+    "efficiency-module": {
+      "name": "efficiency-module",
+      "category": "crafting",
+      "energy_required": 15,
+      "ingredients": [
+        {
+          "name": "advanced-circuit",
+          "amount": 5,
+          "type": "item"
+        },
+        {
+          "name": "electronic-circuit",
+          "amount": 5,
+          "type": "item"
+        }
+      ],
+      "results": [
+        {
+          "name": "efficiency-module",
+          "amount": 1,
+          "probability": 1.0,
+          "type": "item"
+        }
+      ],
+      "allow_productivity": false
+    },
+    "efficiency-module-2": {
+      "name": "efficiency-module-2",
+      "category": "crafting",
+      "energy_required": 30,
+      "ingredients": [
+        {
+          "name": "efficiency-module",
+          "amount": 4,
+          "type": "item"
+        },
+        {
+          "name": "advanced-circuit",
+          "amount": 5,
+          "type": "item"
+        },
+        {
+          "name": "processing-unit",
+          "amount": 5,
+          "type": "item"
+        }
+      ],
+      "results": [
+        {
+          "name": "efficiency-module-2",
+          "amount": 1,
+          "probability": 1.0,
+          "type": "item"
+        }
+      ],
+      "allow_productivity": false
+    },
+    "electric-engine-unit": {
+      "name": "electric-engine-unit",
+      "category": "crafting-with-fluid",
+      "energy_required": 10,
+      "ingredients": [
+        {
+          "name": "engine-unit",
+          "amount": 1,
+          "type": "item"
+        },
+        {
+          "name": "lubricant",
+          "amount": 15,
+          "type": "fluid"
+        },
+        {
+          "name": "electronic-circuit",
+          "amount": 2,
+          "type": "item"
+        }
+      ],
+      "results": [
+        {
+          "name": "electric-engine-unit",
+          "amount": 1,
+          "probability": 1.0,
+          "type": "item"
+        }
+      ],
+      "allow_productivity": true
+    },
+    "electric-furnace": {
+      "name": "electric-furnace",
+      "category": "crafting",
+      "energy_required": 5,
+      "ingredients": [
+        {
+          "name": "steel-plate",
+          "amount": 10,
+          "type": "item"
+        },
+        {
+          "name": "advanced-circuit",
+          "amount": 5,
+          "type": "item"
+        },
+        {
+          "name": "stone-brick",
+          "amount": 10,
+          "type": "item"
+        }
+      ],
+      "results": [
+        {
+          "name": "electric-furnace",
+          "amount": 1,
+          "probability": 1.0,
+          "type": "item"
+        }
+      ],
+      "allow_productivity": false
+    },
+    "electronic-circuit": {
+      "name": "electronic-circuit",
+      "category": "crafting",
+      "energy_required": 0.5,
+      "ingredients": [
+        {
+          "name": "iron-plate",
+          "amount": 1,
+          "type": "item"
+        },
+        {
+          "name": "copper-cable",
+          "amount": 3,
+          "type": "item"
+        }
+      ],
+      "results": [
+        {
+          "name": "electronic-circuit",
+          "amount": 1,
+          "probability": 1.0,
+          "type": "item"
+        }
+      ],
+      "allow_productivity": true
+    },
+    "engine-unit": {
+      "name": "engine-unit",
+      "category": "advanced-crafting",
+      "energy_required": 10,
+      "ingredients": [
+        {
+          "name": "steel-plate",
+          "amount": 1,
+          "type": "item"
+        },
+        {
+          "name": "iron-gear-wheel",
+          "amount": 1,
+          "type": "item"
+        },
+        {
+          "name": "pipe",
+          "amount": 2,
+          "type": "item"
+        }
+      ],
+      "results": [
+        {
+          "name": "engine-unit",
+          "amount": 1,
+          "probability": 1.0,
+          "type": "item"
+        }
+      ],
+      "allow_productivity": true
+    },
+    "firearm-magazine": {
+      "name": "firearm-magazine",
+      "category": "crafting",
+      "energy_required": 1,
+      "ingredients": [
+        {
+          "name": "iron-plate",
+          "amount": 4,
+          "type": "item"
+        }
+      ],
+      "results": [
+        {
+          "name": "firearm-magazine",
+          "amount": 1,
+          "probability": 1.0,
+          "type": "item"
+        }
+      ],
+      "allow_productivity": false
+    },
+    "flying-robot-frame": {
+      "name": "flying-robot-frame",
+      "category": "crafting",
+      "energy_required": 20,
+      "ingredients": [
+        {
+          "name": "electric-engine-unit",
+          "amount": 1,
+          "type": "item"
+        },
+        {
+          "name": "battery",
+          "amount": 2,
+          "type": "item"
+        },
+        {
+          "name": "steel-plate",
+          "amount": 1,
+          "type": "item"
+        },
+        {
+          "name": "electronic-circuit",
+          "amount": 3,
+          "type": "item"
+        }
+      ],
+      "results": [
+        {
+          "name": "flying-robot-frame",
+          "amount": 1,
+          "probability": 1.0,
+          "type": "item"
+        }
+      ],
+      "allow_productivity": true
+    },
+    "grenade": {
+      "name": "grenade",
+      "category": "crafting",
+      "energy_required": 8,
+      "ingredients": [
+        {
+          "name": "iron-plate",
+          "amount": 5,
+          "type": "item"
+        },
+        {
+          "name": "coal",
+          "amount": 10,
+          "type": "item"
+        }
+      ],
+      "results": [
+        {
+          "name": "grenade",
+          "amount": 1,
+          "probability": 1.0,
+          "type": "item"
+        }
+      ],
+      "allow_productivity": false
+    },
+    "heavy-oil-cracking": {
+      "name": "heavy-oil-cracking",
+      "category": "chemistry",
+      "energy_required": 2,
+      "ingredients": [
+        {
+          "name": "water",
+          "amount": 30,
+          "type": "fluid"
+        },
+        {
+          "name": "heavy-oil",
+          "amount": 40,
+          "type": "fluid"
+        }
+      ],
+      "results": [
+        {
+          "name": "light-oil",
+          "amount": 30,
+          "probability": 1.0,
+          "type": "fluid"
+        }
+      ],
+      "allow_productivity": true
+    },
+    "inserter": {
+      "name": "inserter",
+      "category": "crafting",
+      "energy_required": 0.5,
+      "ingredients": [
+        {
+          "name": "electronic-circuit",
+          "amount": 1,
+          "type": "item"
+        },
+        {
+          "name": "iron-gear-wheel",
+          "amount": 1,
+          "type": "item"
+        },
+        {
+          "name": "iron-plate",
+          "amount": 1,
+          "type": "item"
+        }
+      ],
+      "results": [
+        {
+          "name": "inserter",
+          "amount": 1,
+          "probability": 1.0,
+          "type": "item"
+        }
+      ],
+      "allow_productivity": false
+    },
+    "iron-gear-wheel": {
+      "name": "iron-gear-wheel",
+      "category": "crafting",
+      "energy_required": 0.5,
+      "ingredients": [
+        {
+          "name": "iron-plate",
+          "amount": 2,
+          "type": "item"
+        }
+      ],
+      "results": [
+        {
+          "name": "iron-gear-wheel",
+          "amount": 1,
+          "probability": 1.0,
+          "type": "item"
+        }
+      ],
+      "allow_productivity": true
+    },
+    "iron-stick": {
+      "name": "iron-stick",
+      "category": "crafting",
+      "energy_required": 0.5,
+      "ingredients": [
+        {
+          "name": "iron-plate",
+          "amount": 1,
+          "type": "item"
+        }
+      ],
+      "results": [
+        {
+          "name": "iron-stick",
+          "amount": 2,
+          "probability": 1.0,
+          "type": "item"
+        }
+      ],
+      "allow_productivity": true
+    },
+    "light-oil-cracking": {
+      "name": "light-oil-cracking",
+      "category": "chemistry",
+      "energy_required": 2,
+      "ingredients": [
+        {
+          "name": "water",
+          "amount": 30,
+          "type": "fluid"
+        },
+        {
+          "name": "light-oil",
+          "amount": 30,
+          "type": "fluid"
+        }
+      ],
+      "results": [
+        {
+          "name": "petroleum-gas",
+          "amount": 20,
+          "probability": 1.0,
+          "type": "fluid"
+        }
+      ],
+      "allow_productivity": true
+    },
+    "logistic-science-pack": {
+      "name": "logistic-science-pack",
+      "category": "crafting",
+      "energy_required": 6,
+      "ingredients": [
+        {
+          "name": "inserter",
+          "amount": 1,
+          "type": "item"
+        },
+        {
+          "name": "transport-belt",
+          "amount": 1,
+          "type": "item"
+        }
+      ],
+      "results": [
+        {
+          "name": "logistic-science-pack",
+          "amount": 1,
+          "probability": 1.0,
+          "type": "item"
+        }
+      ],
+      "allow_productivity": true
+    },
+    "low-density-structure": {
+      "name": "low-density-structure",
+      "category": "crafting",
+      "energy_required": 15,
+      "ingredients": [
+        {
+          "name": "steel-plate",
+          "amount": 2,
+          "type": "item"
+        },
+        {
+          "name": "copper-plate",
+          "amount": 20,
+          "type": "item"
+        },
+        {
+          "name": "plastic-bar",
+          "amount": 5,
+          "type": "item"
+        }
+      ],
+      "results": [
+        {
+          "name": "low-density-structure",
+          "amount": 1,
+          "probability": 1.0,
+          "type": "item"
+        }
+      ],
+      "allow_productivity": true
+    },
+    "lubricant": {
+      "name": "lubricant",
+      "category": "chemistry",
+      "energy_required": 1,
+      "ingredients": [
+        {
+          "name": "heavy-oil",
+          "amount": 10,
+          "type": "fluid"
+        }
+      ],
+      "results": [
+        {
+          "name": "lubricant",
+          "amount": 10,
+          "probability": 1.0,
+          "type": "fluid"
+        }
+      ],
+      "allow_productivity": true
+    },
+    "military-science-pack": {
+      "name": "military-science-pack",
+      "category": "crafting",
+      "energy_required": 10,
+      "ingredients": [
+        {
+          "name": "piercing-rounds-magazine",
+          "amount": 1,
+          "type": "item"
+        },
+        {
+          "name": "grenade",
+          "amount": 1,
+          "type": "item"
+        },
+        {
+          "name": "stone-wall",
+          "amount": 2,
+          "type": "item"
+        }
+      ],
+      "results": [
+        {
+          "name": "military-science-pack",
+          "amount": 2,
+          "probability": 1.0,
+          "type": "item"
+        }
+      ],
+      "allow_productivity": true
+    },
+    "piercing-rounds-magazine": {
+      "name": "piercing-rounds-magazine",
+      "category": "crafting",
+      "energy_required": 6,
+      "ingredients": [
+        {
+          "name": "firearm-magazine",
+          "amount": 2,
+          "type": "item"
+        },
+        {
+          "name": "steel-plate",
+          "amount": 1,
+          "type": "item"
+        },
+        {
+          "name": "copper-plate",
+          "amount": 2,
+          "type": "item"
+        }
+      ],
+      "results": [
+        {
+          "name": "piercing-rounds-magazine",
+          "amount": 2,
+          "probability": 1.0,
+          "type": "item"
+        }
+      ],
+      "allow_productivity": false
+    },
+    "pipe": {
+      "name": "pipe",
+      "category": "crafting",
+      "energy_required": 0.5,
+      "ingredients": [
+        {
+          "name": "iron-plate",
+          "amount": 1,
+          "type": "item"
+        }
+      ],
+      "results": [
+        {
+          "name": "pipe",
+          "amount": 1,
+          "probability": 1.0,
+          "type": "item"
+        }
+      ],
+      "allow_productivity": false
+    },
+    "plastic-bar": {
+      "name": "plastic-bar",
+      "category": "chemistry",
+      "energy_required": 1,
+      "ingredients": [
+        {
+          "name": "petroleum-gas",
+          "amount": 20,
+          "type": "fluid"
+        },
+        {
+          "name": "coal",
+          "amount": 1,
+          "type": "item"
+        }
+      ],
+      "results": [
+        {
+          "name": "plastic-bar",
+          "amount": 2,
+          "probability": 1.0,
+          "type": "item"
+        }
+      ],
+      "allow_productivity": true
+    },
+    "processing-unit": {
+      "name": "processing-unit",
+      "category": "crafting-with-fluid",
+      "energy_required": 10,
+      "ingredients": [
+        {
+          "name": "electronic-circuit",
+          "amount": 20,
+          "type": "item"
+        },
+        {
+          "name": "advanced-circuit",
+          "amount": 2,
+          "type": "item"
+        },
+        {
+          "name": "sulfuric-acid",
+          "amount": 5,
+          "type": "fluid"
+        }
+      ],
+      "results": [
+        {
+          "name": "processing-unit",
+          "amount": 1,
+          "probability": 1.0,
+          "type": "item"
+        }
+      ],
+      "allow_productivity": true
+    },
+    "production-science-pack": {
+      "name": "production-science-pack",
+      "category": "crafting",
+      "energy_required": 21,
+      "ingredients": [
+        {
+          "name": "electric-furnace",
+          "amount": 1,
+          "type": "item"
+        },
+        {
+          "name": "productivity-module",
+          "amount": 1,
+          "type": "item"
+        },
+        {
+          "name": "rail",
+          "amount": 30,
+          "type": "item"
+        }
+      ],
+      "results": [
+        {
+          "name": "production-science-pack",
+          "amount": 3,
+          "probability": 1.0,
+          "type": "item"
+        }
+      ],
+      "allow_productivity": true
+    },
+    "productivity-module": {
+      "name": "productivity-module",
+      "category": "crafting",
+      "energy_required": 15,
+      "ingredients": [
+        {
+          "name": "advanced-circuit",
+          "amount": 5,
+          "type": "item"
+        },
+        {
+          "name": "electronic-circuit",
+          "amount": 5,
+          "type": "item"
+        }
+      ],
+      "results": [
+        {
+          "name": "productivity-module",
+          "amount": 1,
+          "probability": 1.0,
+          "type": "item"
+        }
+      ],
+      "allow_productivity": false
+    },
+    "productivity-module-2": {
+      "name": "productivity-module-2",
+      "category": "crafting",
+      "energy_required": 30,
+      "ingredients": [
+        {
+          "name": "productivity-module",
+          "amount": 4,
+          "type": "item"
+        },
+        {
+          "name": "advanced-circuit",
+          "amount": 5,
+          "type": "item"
+        },
+        {
+          "name": "processing-unit",
+          "amount": 5,
+          "type": "item"
+        }
+      ],
+      "results": [
+        {
+          "name": "productivity-module-2",
+          "amount": 1,
+          "probability": 1.0,
+          "type": "item"
+        }
+      ],
+      "allow_productivity": false
+    },
+    "rail": {
+      "name": "rail",
+      "category": "crafting",
+      "energy_required": 0.5,
+      "ingredients": [
+        {
+          "name": "stone",
+          "amount": 1,
+          "type": "item"
+        },
+        {
+          "name": "iron-stick",
+          "amount": 1,
+          "type": "item"
+        },
+        {
+          "name": "steel-plate",
+          "amount": 1,
+          "type": "item"
+        }
+      ],
+      "results": [
+        {
+          "name": "rail",
+          "amount": 2,
+          "probability": 1.0,
+          "type": "item"
+        }
+      ],
+      "allow_productivity": false
+    },
+    "solid-fuel-from-heavy-oil": {
+      "name": "solid-fuel-from-heavy-oil",
+      "category": "chemistry",
+      "energy_required": 1,
+      "ingredients": [
+        {
+          "name": "heavy-oil",
+          "amount": 20,
+          "type": "fluid"
+        }
+      ],
+      "results": [
+        {
+          "name": "solid-fuel",
+          "amount": 1,
+          "probability": 1.0,
+          "type": "item"
+        }
+      ],
+      "allow_productivity": true
+    },
+    "solid-fuel-from-light-oil": {
+      "name": "solid-fuel-from-light-oil",
+      "category": "chemistry",
+      "energy_required": 1,
+      "ingredients": [
+        {
+          "name": "light-oil",
+          "amount": 10,
+          "type": "fluid"
+        }
+      ],
+      "results": [
+        {
+          "name": "solid-fuel",
+          "amount": 1,
+          "probability": 1.0,
+          "type": "item"
+        }
+      ],
+      "allow_productivity": true
+    },
+    "solid-fuel-from-petroleum-gas": {
+      "name": "solid-fuel-from-petroleum-gas",
+      "category": "chemistry",
+      "energy_required": 1,
+      "ingredients": [
+        {
+          "name": "petroleum-gas",
+          "amount": 20,
+          "type": "fluid"
+        }
+      ],
+      "results": [
+        {
+          "name": "solid-fuel",
+          "amount": 1,
+          "probability": 1.0,
+          "type": "item"
+        }
+      ],
+      "allow_productivity": true
+    },
+    "speed-module": {
+      "name": "speed-module",
+      "category": "crafting",
+      "energy_required": 15,
+      "ingredients": [
+        {
+          "name": "advanced-circuit",
+          "amount": 5,
+          "type": "item"
+        },
+        {
+          "name": "electronic-circuit",
+          "amount": 5,
+          "type": "item"
+        }
+      ],
+      "results": [
+        {
+          "name": "speed-module",
+          "amount": 1,
+          "probability": 1.0,
+          "type": "item"
+        }
+      ],
+      "allow_productivity": false
+    },
+    "speed-module-2": {
+      "name": "speed-module-2",
+      "category": "crafting",
+      "energy_required": 30,
+      "ingredients": [
+        {
+          "name": "speed-module",
+          "amount": 4,
+          "type": "item"
+        },
+        {
+          "name": "advanced-circuit",
+          "amount": 5,
+          "type": "item"
+        },
+        {
+          "name": "processing-unit",
+          "amount": 5,
+          "type": "item"
+        }
+      ],
+      "results": [
+        {
+          "name": "speed-module-2",
+          "amount": 1,
+          "probability": 1.0,
+          "type": "item"
+        }
+      ],
+      "allow_productivity": false
+    },
+    "stone-brick": {
+      "name": "stone-brick",
+      "category": "smelting",
+      "energy_required": 3.2,
+      "ingredients": [
+        {
+          "name": "stone",
+          "amount": 2,
+          "type": "item"
+        }
+      ],
+      "results": [
+        {
+          "name": "stone-brick",
+          "amount": 1,
+          "probability": 1.0,
+          "type": "item"
+        }
+      ],
+      "allow_productivity": true
+    },
+    "stone-wall": {
+      "name": "stone-wall",
+      "category": "crafting",
+      "energy_required": 0.5,
+      "ingredients": [
+        {
+          "name": "stone-brick",
+          "amount": 5,
+          "type": "item"
+        }
+      ],
+      "results": [
+        {
+          "name": "stone-wall",
+          "amount": 1,
+          "probability": 1.0,
+          "type": "item"
+        }
+      ],
+      "allow_productivity": false
+    },
+    "sulfur": {
+      "name": "sulfur",
+      "category": "chemistry",
+      "energy_required": 1,
+      "ingredients": [
+        {
+          "name": "water",
+          "amount": 30,
+          "type": "fluid"
+        },
+        {
+          "name": "petroleum-gas",
+          "amount": 30,
+          "type": "fluid"
+        }
+      ],
+      "results": [
+        {
+          "name": "sulfur",
+          "amount": 2,
+          "probability": 1.0,
+          "type": "item"
+        }
+      ],
+      "allow_productivity": true
+    },
+    "sulfuric-acid": {
+      "name": "sulfuric-acid",
+      "category": "chemistry",
+      "energy_required": 1,
+      "ingredients": [
+        {
+          "name": "sulfur",
+          "amount": 5,
+          "type": "item"
+        },
+        {
+          "name": "iron-plate",
+          "amount": 1,
+          "type": "item"
+        },
+        {
+          "name": "water",
+          "amount": 100,
+          "type": "fluid"
+        }
+      ],
+      "results": [
+        {
+          "name": "sulfuric-acid",
+          "amount": 50,
+          "probability": 1.0,
+          "type": "fluid"
+        }
+      ],
+      "allow_productivity": true
+    },
+    "transport-belt": {
+      "name": "transport-belt",
+      "category": "crafting",
+      "energy_required": 0.5,
+      "ingredients": [
+        {
+          "name": "iron-plate",
+          "amount": 1,
+          "type": "item"
+        },
+        {
+          "name": "iron-gear-wheel",
+          "amount": 1,
+          "type": "item"
+        }
+      ],
+      "results": [
+        {
+          "name": "transport-belt",
+          "amount": 2,
+          "probability": 1.0,
+          "type": "item"
+        }
+      ],
+      "allow_productivity": false
+    },
+    "utility-science-pack": {
+      "name": "utility-science-pack",
+      "category": "crafting",
+      "energy_required": 21,
+      "ingredients": [
+        {
+          "name": "low-density-structure",
+          "amount": 3,
+          "type": "item"
+        },
+        {
+          "name": "processing-unit",
+          "amount": 2,
+          "type": "item"
+        },
+        {
+          "name": "flying-robot-frame",
+          "amount": 1,
+          "type": "item"
+        }
+      ],
+      "results": [
+        {
+          "name": "utility-science-pack",
+          "amount": 3,
+          "probability": 1.0,
+          "type": "item"
+        }
+      ],
+      "allow_productivity": true
+    }
+  },
+  "research_bonuses": {
+    "laboratory-speed": {
+      "level": 6,
+      "technology_prefix": "research-speed",
+      "effect_type": "laboratory-speed",
+      "per_level": [
+        {
+          "level": 1,
+          "technology": "research-speed-1",
+          "modifier": 0.2
+        },
+        {
+          "level": 2,
+          "technology": "research-speed-2",
+          "modifier": 0.3
+        },
+        {
+          "level": 3,
+          "technology": "research-speed-3",
+          "modifier": 0.4
+        },
+        {
+          "level": 4,
+          "technology": "research-speed-4",
+          "modifier": 0.5
+        },
+        {
+          "level": 5,
+          "technology": "research-speed-5",
+          "modifier": 0.5
+        },
+        {
+          "level": 6,
+          "technology": "research-speed-6",
+          "modifier": 0.6
+        }
+      ],
+      "total_modifier": 2.5,
+      "total": 2.5,
+      "base_multiplier": 1.0,
+      "effective_multiplier": 3.5,
+      "base_researching_speed": 1,
+      "base_value": 1,
+      "effective_researching_speed": 3.5,
+      "effective_value": 3.5
+    },
+    "inserter-capacity-bonus": {
+      "level": 7,
+      "technology_prefix": "inserter-capacity-bonus",
+      "effect_types": [
+        "bulk-inserter-capacity-bonus",
+        "inserter-stack-size-bonus"
+      ],
+      "per_level": [
+        {
+          "level": 1,
+          "technology": "inserter-capacity-bonus-1",
+          "modifiers": {
+            "bulk-inserter-capacity-bonus": 1
+          }
+        },
+        {
+          "level": 2,
+          "technology": "inserter-capacity-bonus-2",
+          "modifiers": {
+            "inserter-stack-size-bonus": 1,
+            "bulk-inserter-capacity-bonus": 1
+          }
+        },
+        {
+          "level": 3,
+          "technology": "inserter-capacity-bonus-3",
+          "modifiers": {
+            "bulk-inserter-capacity-bonus": 1
+          }
+        },
+        {
+          "level": 4,
+          "technology": "inserter-capacity-bonus-4",
+          "modifiers": {
+            "bulk-inserter-capacity-bonus": 1
+          }
+        },
+        {
+          "level": 5,
+          "technology": "inserter-capacity-bonus-5",
+          "modifiers": {
+            "bulk-inserter-capacity-bonus": 2
+          }
+        },
+        {
+          "level": 6,
+          "technology": "inserter-capacity-bonus-6",
+          "modifiers": {
+            "bulk-inserter-capacity-bonus": 2
+          }
+        },
+        {
+          "level": 7,
+          "technology": "inserter-capacity-bonus-7",
+          "modifiers": {
+            "inserter-stack-size-bonus": 1,
+            "bulk-inserter-capacity-bonus": 2
+          }
+        }
+      ],
+      "additional_technologies": [
+        {
+          "technology": "bulk-inserter",
+          "modifiers": {
+            "bulk-inserter-capacity-bonus": 1
+          }
+        }
+      ],
+      "total_modifiers": {
+        "bulk-inserter-capacity-bonus": 11,
+        "inserter-stack-size-bonus": 2
+      },
+      "total_bulk_inserter_capacity_bonus": 11,
+      "total_inserter_stack_size_bonus": 2,
+      "derived": {
+        "base_stack_size": 1,
+        "non_bulk_stack_size": 3,
+        "bulk_stack_size": 12
+      },
+      "base_value": 1,
+      "effective_value": {
+        "non_bulk": 3,
+        "bulk": 12
+      }
+    },
+    "worker-robots-storage": {
+      "level": 3,
+      "technology_prefix": "worker-robots-storage",
+      "effect_type": "worker-robot-storage",
+      "per_level": [
+        {
+          "level": 1,
+          "technology": "worker-robots-storage-1",
+          "modifier": 1
+        },
+        {
+          "level": 2,
+          "technology": "worker-robots-storage-2",
+          "modifier": 1
+        },
+        {
+          "level": 3,
+          "technology": "worker-robots-storage-3",
+          "modifier": 1
+        }
+      ],
+      "total_modifier": 3,
+      "total": 3,
+      "base_multiplier": 1.0,
+      "effective_multiplier": 4,
+      "base_value": 1,
+      "effective_value": 4,
+      "base_cargo": 1,
+      "effective_cargo": 4
+    },
+    "worker-robots-speed": {
+      "level": 5,
+      "technology_prefix": "worker-robots-speed",
+      "effect_type": "worker-robot-speed",
+      "per_level": [
+        {
+          "level": 1,
+          "technology": "worker-robots-speed-1",
+          "modifier": 0.35
+        },
+        {
+          "level": 2,
+          "technology": "worker-robots-speed-2",
+          "modifier": 0.4
+        },
+        {
+          "level": 3,
+          "technology": "worker-robots-speed-3",
+          "modifier": 0.45
+        },
+        {
+          "level": 4,
+          "technology": "worker-robots-speed-4",
+          "modifier": 0.55
+        },
+        {
+          "level": 5,
+          "technology": "worker-robots-speed-5",
+          "modifier": 0.65
+        }
+      ],
+      "total_modifier": 2.4,
+      "total": 2.4,
+      "base_multiplier": 1.0,
+      "effective_multiplier": 3.4,
+      "base_value": 0.05,
+      "base_speed": 0.05,
+      "effective_speed": 0.17,
+      "effective_value": 0.17,
+      "effective_speed_tiles_per_second": 10.2
+    },
+    "braking-force": {
+      "level": 7,
+      "technology_prefix": "braking-force",
+      "effect_type": "train-braking-force-bonus",
+      "per_level": [
+        {
+          "level": 1,
+          "technology": "braking-force-1",
+          "modifier": 0.1
+        },
+        {
+          "level": 2,
+          "technology": "braking-force-2",
+          "modifier": 0.15
+        },
+        {
+          "level": 3,
+          "technology": "braking-force-3",
+          "modifier": 0.15
+        },
+        {
+          "level": 4,
+          "technology": "braking-force-4",
+          "modifier": 0.15
+        },
+        {
+          "level": 5,
+          "technology": "braking-force-5",
+          "modifier": 0.15
+        },
+        {
+          "level": 6,
+          "technology": "braking-force-6",
+          "modifier": 0.15
+        },
+        {
+          "level": 7,
+          "technology": "braking-force-7",
+          "modifier": 0.15
+        }
+      ],
+      "total_modifier": 1,
+      "total": 1,
+      "base_multiplier": 1.0,
+      "effective_multiplier": 2,
+      "locomotive_base_braking_force": 10,
+      "base_value": 10,
+      "effective_locomotive_braking_force": 20,
+      "effective_value": 20
+    },
+    "laboratory-productivity": {
+      "level": 0,
+      "technology_prefix": null,
+      "effect_type": "laboratory-productivity",
+      "per_level": [],
+      "total_modifier": 0.0,
+      "total": 0.0,
+      "base_multiplier": 1.0,
+      "effective_multiplier": 1.0,
+      "base_value": 1.0,
+      "effective_value": 1.0
+    }
+  },
+  "items": {
+    "advanced-circuit": 200,
+    "automation-science-pack": 200,
+    "battery": 200,
+    "chemical-science-pack": 200,
+    "coal": 50,
+    "copper-cable": 200,
+    "copper-plate": 100,
+    "efficiency-module": 50,
+    "efficiency-module-2": 50,
+    "electric-engine-unit": 50,
+    "electric-furnace": 50,
+    "electronic-circuit": 200,
+    "engine-unit": 50,
+    "firearm-magazine": 100,
+    "flying-robot-frame": 50,
+    "grenade": 100,
+    "inserter": 50,
+    "iron-gear-wheel": 100,
+    "iron-plate": 100,
+    "iron-stick": 100,
+    "logistic-science-pack": 200,
+    "low-density-structure": 50,
+    "military-science-pack": 200,
+    "piercing-rounds-magazine": 100,
+    "pipe": 100,
+    "plastic-bar": 100,
+    "processing-unit": 100,
+    "production-science-pack": 200,
+    "productivity-module": 50,
+    "productivity-module-2": 50,
+    "rail": 100,
+    "solid-fuel": 50,
+    "space-science-pack": 2000,
+    "speed-module": 50,
+    "speed-module-2": 50,
+    "steel-plate": 100,
+    "stone": 50,
+    "stone-brick": 100,
+    "stone-wall": 100,
+    "sulfur": 50,
+    "transport-belt": 100,
+    "utility-science-pack": 200
+  }
+}
