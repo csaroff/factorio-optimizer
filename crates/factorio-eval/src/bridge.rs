@@ -267,6 +267,13 @@ pub fn layout_to_blueprint(
                 ent = ent.with_recipe(rname);
             }
         }
+        if p.name.contains("underground-belt") {
+            ent.entity_type = Some(if (layout.tag(id) & 1) != 0 {
+                "output".to_string()
+            } else {
+                "input".to_string()
+            });
+        }
 
         // Factorio 2.0 module inventory IDs:
         // assembling-machine / furnace -> 4 (defines.inventory.crafter_modules)
@@ -303,6 +310,101 @@ pub fn layout_to_blueprint(
     }
 
     builder.build()
+}
+
+/// Import any Factorio 2.0/2.1 `Blueprint` into a free-form `factorio_layout::Layout`.
+///
+/// Unknown entities outside `protos` (e.g., infinity chests/pipes used only by the
+/// test harness) are skipped cleanly so benchmark blueprints import without error.
+/// If `snap_to_grid` is present, its dimensions set `(width, height)`; otherwise the
+/// tight bounding box of imported entities is used. Coordinates are shifted if needed
+/// only when `normalize_origin` is true.
+pub fn blueprint_to_layout(
+    bp: &Blueprint,
+    protos: &ProtoTable,
+    recipes: &RecipeIndex,
+    normalize_origin: bool,
+) -> Layout {
+    let mut parsed: Vec<(EntitySpec, i32, i32, i32, i32)> = Vec::with_capacity(bp.entities.len());
+    let mut min_x = i32::MAX;
+    let mut min_y = i32::MAX;
+    let mut max_x = i32::MIN;
+    let mut max_y = i32::MIN;
+
+    for ent in &bp.entities {
+        let Some(pid) = protos.id(&ent.name) else {
+            continue;
+        };
+        let p = protos.get(pid);
+        let dir = ent.direction.unwrap_or(NORTH);
+        let (fw, fh) = if (dir / 4) % 2 == 1 {
+            (p.height as i32, p.width as i32)
+        } else {
+            (p.width as i32, p.height as i32)
+        };
+        let x = (ent.position.x - (fw as f64) * 0.5).round() as i32;
+        let y = (ent.position.y - (fh as f64) * 0.5).round() as i32;
+
+        let mut spec = EntitySpec::new(pid, x, y, dir);
+        if let Some(ref rname) = ent.recipe {
+            if let Some(rid) = recipes.id(rname) {
+                spec = spec.with_recipe(rid);
+            }
+        }
+        if let Some(ref plans) = ent.items {
+            let mut mods = Vec::new();
+            for plan in plans {
+                if let Some(mid) = protos.module_id(&plan.id.name) {
+                    let count: u32 = if plan.items.in_inventory.is_empty() {
+                        1
+                    } else {
+                        plan.items.in_inventory.iter().map(|i| i.count.max(1)).sum()
+                    };
+                    for _ in 0..count {
+                        if mods.len() < p.module_slots as usize {
+                            mods.push(mid);
+                        }
+                    }
+                }
+            }
+            if !mods.is_empty() {
+                spec = spec.with_modules(&mods);
+            }
+        }
+        // Encode underground-belt output mode in tag bit 0 (0 = input, 1 = output)
+        // so round-trips and physical belt verifiers preserve underground direction.
+        if ent.entity_type.as_deref() == Some("output") {
+            spec.tag = 1;
+        }
+
+        min_x = min_x.min(x);
+        min_y = min_y.min(y);
+        max_x = max_x.max(x + fw);
+        max_y = max_y.max(y + fh);
+        parsed.push((spec, x, y, x + fw, y + fh));
+    }
+
+    let (shift_x, shift_y) = if normalize_origin && !parsed.is_empty() {
+        (-min_x, -min_y)
+    } else {
+        (0, 0)
+    };
+
+    let (w, h) = if let Some(snap) = bp.snap_to_grid {
+        ((snap.x.round() as i32).max(1), (snap.y.round() as i32).max(1))
+    } else if !parsed.is_empty() {
+        ((max_x - min_x).max(1), (max_y - min_y).max(1))
+    } else {
+        (1, 1)
+    };
+
+    let mut layout = Layout::new(w, h);
+    for (mut spec, _, _, _, _) in parsed {
+        spec.x += shift_x;
+        spec.y += shift_y;
+        let _ = layout.insert(protos, spec);
+    }
+    layout
 }
 
 /// Configuration for evaluating a `Layout` at Level 1.
