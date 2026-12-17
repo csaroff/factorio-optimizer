@@ -31,8 +31,9 @@ pub const ROBOT_ENERGY_PER_TILE_J: f64 = 5_000.0;
 pub const ROBOT_BATTERY_J: f64 = 1_500_000.0;
 /// Roboport constant draw.
 pub const ROBOPORT_BASE_POWER_W: f64 = 50_000.0;
-/// Charging capacity per roboport used by the benchmark model.
-pub const ROBOPORT_CHARGING_CAPACITY_W: f64 = 4_000_000.0;
+/// Empirical charging capacity per roboport in Factorio 2.1.25:
+/// 4 pads x 500 kW = 2.0 MW (verified by 06_roboport_charging peak 2.050 MW = 2.0 MW + 50 kW idle).
+pub const ROBOPORT_CHARGING_CAPACITY_W: f64 = 2_000_000.0;
 pub const ROBOPORT_CHARGING_PADS: f64 = 4.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -431,27 +432,27 @@ mod tests {
             loaded_flight_tiles: 40.0,
             empty_flight_tiles: 40.0,
         };
-        let report = analyze_robot_network(300.0, 5.0, &params, &roboports, &demand);
+        let report = analyze_robot_network(300.0, 10.0, &params, &roboports, &demand);
         close(report.round_trip_flight_s, 80.0 / 10.2);
         close(report.flight_energy_j_per_trip, 80.0 * 5_000.0);
-        close(report.charge_time_s, 400_000.0 / 1_000_000.0);
-        // 25 trips/s * 400 kJ = 10 MW charging demand, 2 MW per roboport,
+        close(report.charge_time_s, 400_000.0 / 500_000.0);
+        // 25 trips/s * 400 kJ = 10 MW charging demand, 1 MW per roboport against 2 MW cap,
         // utilization 0.5 both in power and pads -> uncongested.
         close(report.charging_demand_w, 10_000_000.0);
-        close(report.charging_demand_per_roboport_w, 2_000_000.0);
+        close(report.charging_demand_per_roboport_w, 1_000_000.0);
         close(report.charging_utilization, 0.5);
         assert!(!report.charging_congested);
-        close(report.effective_charge_time_s, 0.4);
-        // Cycle: 7.8431 + 0.4 -> 0.4853 items/s per robot.
-        close(report.items_per_s_per_robot, 4.0 / (80.0 / 10.2 + 0.4));
-        close(report.required_robots, 100.0 * (80.0 / 10.2 + 0.4) / 4.0);
+        close(report.effective_charge_time_s, 0.8);
+        // Cycle: 7.8431 + 0.8 -> 0.4628 items/s per robot.
+        close(report.items_per_s_per_robot, 4.0 / (80.0 / 10.2 + 0.8));
+        close(report.required_robots, 100.0 * (80.0 / 10.2 + 0.8) / 4.0);
         close(report.active_robots, 25.0 * 80.0 / 10.2);
         close(report.shortfall_items_per_s, 0.0);
     }
 
     #[test]
     fn charging_congestion_flags_and_scales_service() {
-        // 2 roboports for a 10 MW demand: 5 MW each against 4 MW capacity.
+        // 4 roboports for a 10 MW demand: 2.5 MW each against 2 MW capacity (1.25x utilization).
         let params = RobotParams::default();
         let roboports = RoboportParams::default();
         let demand = RobotDemand {
@@ -459,13 +460,13 @@ mod tests {
             loaded_flight_tiles: 40.0,
             empty_flight_tiles: 40.0,
         };
-        let report = analyze_robot_network(300.0, 2.0, &params, &roboports, &demand);
-        close(report.charging_demand_per_roboport_w, 5_000_000.0);
+        let report = analyze_robot_network(300.0, 4.0, &params, &roboports, &demand);
+        close(report.charging_demand_per_roboport_w, 2_500_000.0);
         assert!(report.charging_congested);
         close(report.charging_utilization, 1.25);
-        // Fluid model: each robot charges 1.25x slower at the saturated pads.
-        close(report.effective_charge_time_s, 0.5);
-        assert!(report.items_per_s_per_robot < 4.0 / (80.0 / 10.2 + 0.4));
+        // Fluid model: each robot charges 1.25x slower at the saturated pads (0.8 * 1.25 = 1.0 s).
+        close(report.effective_charge_time_s, 1.0);
+        assert!(report.items_per_s_per_robot < 4.0 / (80.0 / 10.2 + 0.8));
     }
 
     #[test]
@@ -473,8 +474,8 @@ mod tests {
         let params = RobotParams::default();
         let roboports = RoboportParams::default();
         let demand = RobotDemand { items_per_s: 100.0, loaded_flight_tiles: 40.0, empty_flight_tiles: 40.0 };
-        let report = analyze_robot_network(10.0, 5.0, &params, &roboports, &demand);
-        let capacity = 10.0 * 4.0 / (80.0 / 10.2 + 0.4);
+        let report = analyze_robot_network(10.0, 10.0, &params, &roboports, &demand);
+        let capacity = 10.0 * 4.0 / (80.0 / 10.2 + 0.8);
         close(report.fleet_capacity_items_per_s, capacity);
         close(report.shortfall_items_per_s, 100.0 - capacity);
     }
