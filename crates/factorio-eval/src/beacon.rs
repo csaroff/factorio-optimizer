@@ -104,26 +104,27 @@ impl Default for BeaconPhysics {
 }
 
 impl BeaconPhysics {
-    /// Per-machine share multiplier when one beacon affects `n >= 1` machines.
-    pub fn profile_multiplier(&self, n_machines: usize) -> f64 {
-        let n = n_machines.max(1) as f64;
+    /// Per-beacon share multiplier when `n_beacons >= 1` beacons affect a machine.
+    pub fn profile_multiplier(&self, n_beacons: usize) -> f64 {
+        let n = n_beacons.max(1) as f64;
         match &self.profile {
-            Some(table) if n_machines >= 1 && n_machines <= table.len() => table[n_machines - 1],
+            Some(table) if n_beacons >= 1 && n_beacons <= table.len() => table[n_beacons - 1],
             _ => 1.0 / n.sqrt(),
         }
     }
 
-    /// Total per-machine multiplier on a beacon's summed module effects.
-    pub fn distribution_share(&self, n_machines: usize) -> f64 {
-        self.distribution_effectivity * self.profile_multiplier(n_machines)
+    /// Total per-beacon multiplier on a beacon's summed module effects when
+    /// `n_beacons` beacons affect the machine (Factorio 2.0 `1/sqrt(n)` rule).
+    pub fn distribution_share(&self, n_beacons: usize) -> f64 {
+        self.distribution_effectivity * self.profile_multiplier(n_beacons)
     }
 }
 
 /// Modules installed in a machine plus the (identical) beacons around it.
 ///
-/// `beacons_per_machine` counts beacons whose area covers the machine; each
-/// of those beacons is shared by `machines_per_beacon` machines in total,
-/// which is what drives the diminishing-returns profile.
+/// `beacons_per_machine` counts beacons whose area covers the machine, which
+/// drives Factorio 2.0 diminishing returns (`profile(beacons_per_machine)`).
+/// `machines_per_beacon` is used solely to amortize beacon entity count / power.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ModuleLoadout {
     /// Modules inside the machine's own slots (all effects apply).
@@ -170,7 +171,7 @@ impl ModuleLoadout {
             if !beacon.allowed_effects.productivity {
                 per_beacon.productivity = 0.0;
             }
-            let share = beacon.distribution_share(self.machines_per_beacon);
+            let share = beacon.distribution_share(self.beacons_per_machine);
             total.speed += per_beacon.speed * share * self.beacons_per_machine as f64;
             total.consumption += per_beacon.consumption * share * self.beacons_per_machine as f64;
             total.productivity += per_beacon.productivity * share * self.beacons_per_machine as f64;
@@ -367,8 +368,9 @@ mod tests {
     }
 
     #[test]
-    fn eight_beacons_one_machine_full_share() {
-        // 8 beacons, each with 2 speed-module-2, each serving exactly 1 machine.
+    fn eight_beacons_diminish_by_sqrt_of_beacon_count() {
+        // 8 beacons, each with 2 speed-module-2, affecting one machine.
+        // Factorio 2.0 diminishing returns: share(8) = 1.5 / sqrt(8), total = 8 * share(8) = 1.5 * sqrt(8).
         let loadout = ModuleLoadout {
             machine_modules: Vec::new(),
             beacon_modules: vec![MODULE_SPEED_2; 2],
@@ -376,28 +378,27 @@ mod tests {
             machines_per_beacon: 1,
         };
         let effects = loadout.aggregate(&BeaconPhysics::default());
-        // speed: 8 beacons * 2 modules * 0.30 * share(1)=1.5 -> 7.2
-        close(effects.speed, 7.2);
-        // consumption: 8 * 2 * 0.60 * 1.5 -> 14.4
-        close(effects.consumption, 14.4);
-        // The AM3 with that loadout: speed 1.25 * 8.2, power 375kW * 15.4.
+        let expected_factor = 1.5 * 8.0_f64.sqrt();
+        close(effects.speed, 0.60 * expected_factor);
+        close(effects.consumption, 1.20 * expected_factor);
         let physics = machine_physics(MachineSpec::ASSEMBLING_MACHINE_3, &loadout, &BeaconPhysics::default(), true);
-        close(physics.speed_multiplier, 8.2);
-        close(physics.effective_crafting_speed, 1.25 * 8.2);
-        close(physics.consumption_multiplier, 15.4);
+        close(physics.speed_multiplier, 1.0 + 0.60 * expected_factor);
+        close(physics.effective_crafting_speed, 1.25 * (1.0 + 0.60 * expected_factor));
+        close(physics.consumption_multiplier, 1.0 + 1.20 * expected_factor);
     }
 
     #[test]
-    fn shared_beacons_diminish_as_inverse_sqrt() {
-        // 8 beacons each shared by 4 machines: per-machine share 1.5 * 0.5.
+    fn four_beacons_diminish_as_inverse_sqrt() {
+        // 4 beacons affecting a machine: per-beacon share 1.5 * 1/sqrt(4) = 0.75,
+        // total across 4 beacons = 4 * 0.75 = 3.0 -> +180% speed for 2x speed-2.
         let loadout = ModuleLoadout {
             machine_modules: Vec::new(),
             beacon_modules: vec![MODULE_SPEED_2; 2],
-            beacons_per_machine: 8,
+            beacons_per_machine: 4,
             machines_per_beacon: 4,
         };
         let effects = loadout.aggregate(&BeaconPhysics::default());
-        close(effects.speed, 8.0 * 0.6 * 1.5 * 0.5);
+        close(effects.speed, 4.0 * 0.6 * 1.5 * 0.5);
     }
 
     #[test]
@@ -413,9 +414,9 @@ mod tests {
         let beacon = BeaconPhysics::default();
         let effects = loadout.aggregate(&beacon);
         close(effects.productivity, 0.0);
-        // Speed and consumption penalties of prod-2 still transmit.
-        close(effects.speed, 4.0 * (-0.10 * 2.0) * 1.5);
-        close(effects.consumption, 4.0 * (0.60 * 2.0) * 1.5);
+        // Speed and consumption penalties of prod-2 still transmit with 4-beacon share (1.5 * 0.5 = 0.75).
+        close(effects.speed, 4.0 * (-0.10 * 2.0) * 1.5 * 0.5);
+        close(effects.consumption, 4.0 * (0.60 * 2.0) * 1.5 * 0.5);
     }
 
     #[test]

@@ -7,6 +7,8 @@
 //! `factorio-data` without touching this crate's math.
 
 pub mod beacon;
+pub mod bridge;
+pub mod compiled;
 pub mod flow;
 pub mod logistics;
 
@@ -660,23 +662,23 @@ mod tests {
 
     #[test]
     fn beaconed_benchmark_hits_higher_lab_rate() {
-        // 8 beacons per machine, each shared by 4 machines, 2x speed-2 in
-        // each beacon. Labs: speed multiplier 1 - 0.2 + 8 * (0.6 * 1.5 * 0.5)
-        // = 4.4 -> effective speed 3.5 * 4.4 = 15.4 -> 60 labs = 924 SPM.
+        // 4 beacons per machine, each shared by 4 machines, 2x speed-2 in
+        // each beacon. Labs: speed multiplier 1 - 0.2 + 4 * (0.6 * 1.5 * 0.5)
+        // = 2.6 -> effective speed 3.5 * 2.6 = 9.1 -> 60 labs = 546 SPM.
         let input = nauvis_benchmark_input(
             200.0,
             60.0,
-            8,
+            4,
             4,
             nauvis_benchmark_supplies(f64::INFINITY, f64::INFINITY, f64::INFINITY, 100.0),
             10_000.0,
         );
         let result = evaluate_analytical(&input).unwrap();
-        close(result.lab.effective_speed, 15.4);
-        close(result.spm, 924.0);
-        close(result.research_units_per_min, 924.0 * 1.12);
-        // Beacon count: 40 recipes * 200 machines * 8 / 4 + 60 labs * 8 / 4.
-        close(result.power.beacon_w, (40.0 * 200.0 + 60.0) * 2.0 * BEACON_ENERGY_WATTS);
+        close(result.lab.effective_speed, 9.1);
+        close(result.spm, 546.0);
+        close(result.research_units_per_min, 546.0 * 1.12);
+        // Beacon count: 40 recipes * 200 machines * 4 / 4 + 60 labs * 4 / 4.
+        close(result.power.beacon_w, (40.0 * 200.0 + 60.0) * BEACON_ENERGY_WATTS);
         // All machine groups keep headroom at this SPM.
         assert!(result.flow.groups.iter().all(|g| g.utilization < 1.0));
     }
