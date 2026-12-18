@@ -84,4 +84,56 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn production_router_bot_fallback_respects_2x2_gap_and_2mw_charging_cap() {
+        use crate::router::{AllowedModes, FreeFormRouter};
+        let catalog = load_catalog();
+        let protos = proto_table_from_catalog(&catalog);
+        let recipes = RecipeIndex::from_catalog(&catalog);
+        let mut scenarios = build_bakeoff_a_scenarios(&catalog, &protos, &recipes);
+        let router = crate::ProductionRouter;
+
+        let bot_only = AllowedModes {
+            direct_insertion: false,
+            belts: false,
+            bots: true,
+        };
+        let mut legal_bot_delivered = 0usize;
+
+        for sc in &mut scenarios {
+            // Force every item demand onto logistics robots so the fallback path is exercised.
+            for dem in &mut sc.item_demands {
+                dem.allowed = bot_only;
+            }
+            let out = router.route(sc);
+            let g = verify_routed_layout(sc, &out.layout, 0.0);
+
+            // Hard validity must hold even on stamps too small for a 50x50 roboport.
+            assert!(
+                g.geometry_valid,
+                "bot-only {} invalid: {:?}",
+                sc.scenario_id, g.violations
+            );
+
+            let fits_roboport = sc.base_layout.width >= 51 && sc.base_layout.height >= 51;
+            if fits_roboport && !sc.item_demands.is_empty() {
+                assert!(
+                    (g.item_throughput_pct - 100.0).abs() < 1e-6,
+                    "bot-only {} delivered only {:.1}% (charge util {:.2})",
+                    sc.scenario_id,
+                    g.item_throughput_pct,
+                    g.bot_charging_utilization
+                );
+                assert!(
+                    g.bot_charging_utilization <= 1.0 + 1e-6,
+                    "bot-only {} exceeded 2 MW/roboport cap: util={:.2}",
+                    sc.scenario_id,
+                    g.bot_charging_utilization
+                );
+                legal_bot_delivered += 1;
+            }
+        }
+        assert_eq!(legal_bot_delivered, 6);
+    }
 }

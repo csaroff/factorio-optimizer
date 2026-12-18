@@ -1,13 +1,15 @@
 //! Sparse free-form routing. A search edge may build a whole tunnel, not just a tile.
 use std::cmp::Reverse;
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, HashMap};
 
 use crate::router::{
     inserter_throughput_ips, underground_belt_max_dist, FreeFormRouter, RoutingOutput,
     RoutingProblem, UNDERGROUND_OUTPUT_TAG,
 };
+use factorio_eval::logistics::{ROBOPORT_CHARGING_CAPACITY_W, ROBOT_ENERGY_PER_TILE_J};
 use factorio_layout::geometry::cardinal_vector;
 use factorio_layout::layout::FluidId;
+use factorio_layout::report::{zone_pair_violations, ROBOPORT_ZONE_GAP};
 use factorio_layout::{EntityId, EntitySpec, Layout, ProtoTable, Rect, Role};
 
 pub struct ProductionRouter;
@@ -17,7 +19,7 @@ impl FreeFormRouter for ProductionRouter {
         "production"
     }
     fn approach(&self) -> &'static str {
-        "Port-reserved fluid trees, direct insertion and tunnel-edge A* belt lanes, then connected substation set cover"
+        "Port-reserved fluid trees, DI + tunnel-edge A* belt lanes + 2x2-gap-safe charging-aware bot fallback, then connected substation set cover"
     }
     fn route(&self, p: &RoutingProblem<'_>) -> RoutingOutput {
         let mut board = Board::new(p);
@@ -90,11 +92,11 @@ impl Board<'_> {
                 }
             }
         }
-        for (dem, mut left) in p.item_demands.iter().zip(remaining) {
-            if !dem.allowed.belts {
+        for (dem, left) in p.item_demands.iter().zip(&mut remaining) {
+            if !dem.allowed.belts || *left <= 1e-6 {
                 continue;
             }
-            while left > 1e-6 {
+            while *left > 1e-6 {
                 let src = self.docks(&dem.producers, 1, true);
                 let dst = self.docks(&dem.consumers, 1, false);
                 let mut pairs = Vec::new();
@@ -149,7 +151,7 @@ impl Board<'_> {
                             self.add(BULK, a.arm, a.dir, 0);
                         }
                         self.add(BULK, b.arm, b.dir, 0);
-                        left -= inserter_throughput_ips(BULK);
+                        *left -= inserter_throughput_ips(BULK);
                         success = true;
                         break;
                     }
@@ -158,6 +160,345 @@ impl Board<'_> {
                     break;
                 }
             }
+        }
+        let bot_demands: Vec<(usize, f64)> = p
+            .item_demands
+            .iter()
+            .enumerate()
+            .zip(remaining)
+            .filter_map(|((idx, dem), left)| {
+                if left > 1e-6 && dem.allowed.bots && !dem.consumers.is_empty() {
+                    Some((idx, left))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if !bot_demands.is_empty() {
+            self.route_bots(p, &bot_demands);
+        }
+    }
+
+    /// Gap-safe and 2.0 MW charging-aware logistics-robot fallback for demands
+    /// that disallow belts or could not be fully served by DI/belts.
+    fn route_bots(&mut self, p: &RoutingProblem<'_>, bot_demands: &[(usize, f64)]) {
+        let Some(rp_id) = self.protos.id(ROBOPORT) else {
+            return;
+        };
+        if self.protos.id(PROV_CHEST).is_none() || self.protos.id(REQ_CHEST).is_none() {
+            return;
+        }
+        let rp_proto = self.protos.get(rp_id);
+        let Role::Roboport {
+            logistic_expand: le,
+            ..
+        } = rp_proto.role
+        else {
+            return;
+        };
+        let (rw, rh) = rp_proto.size(0);
+        let (zw, zh) = (rw + 2 * le, rh + 2 * le);
+        if p.require_roboport_gap && (self.w < zw + ROBOPORT_ZONE_GAP || self.h < zh + ROBOPORT_ZONE_GAP)
+        {
+            return;
+        }
+
+        let mut rp_zones: Vec<Rect> = Vec::new();
+        for id in self.layout.ids() {
+            let pr = self.protos.get(self.layout.proto(id));
+            if let Role::Roboport {
+                logistic_expand, ..
+            } = pr.role
+            {
+                rp_zones.push(self.layout.rect(self.protos, id).expand(logistic_expand));
+            }
+        }
+
+        let slot_free = |b: &Board<'_>, x: i32, y: i32| -> bool {
+            x >= 0
+                && y >= 0
+                && x + rw <= b.w
+                && y + rh <= b.h
+                && (y..y + rh).all(|yy| (x..x + rw).all(|xx| b.free(Pos(xx, yy))))
+        };
+        let gap_ok = |z: Rect, existing: &[Rect], w: i32, h: i32, req_gap: bool| -> bool {
+            if !req_gap {
+                return true;
+            }
+            if zone_pair_violations(&z, &z, w, h, ROBOPORT_ZONE_GAP) > 0 {
+                return false;
+            }
+            existing.iter().all(|ez| {
+                zone_pair_violations(ez, &z, w, h, ROBOPORT_ZONE_GAP) == 0
+                    && zone_pair_violations(&z, ez, w, h, ROBOPORT_ZONE_GAP) == 0
+            })
+        };
+        let touches_any = |z: Rect, existing: &[Rect]| -> bool {
+            existing.is_empty()
+                || existing
+                    .iter()
+                    .any(|ez| z.x0 <= ez.x1 && z.x1 >= ez.x0 && z.y0 <= ez.y1 && z.y1 >= ez.y0)
+        };
+
+        // Keep roboport orange zones inside [0, W-1) x [0, H-1) so multiple
+        // roboports can span opposite corners without overhanging the stamp and
+        // blocking the opposite side's 2x2 tiling gap.
+        let (xlo, xhi) = if p.require_roboport_gap {
+            (le, self.w - rw - le - ROBOPORT_ZONE_GAP)
+        } else {
+            (0, self.w - rw)
+        };
+        let (ylo, yhi) = if p.require_roboport_gap {
+            (le, self.h - rh - le - ROBOPORT_ZONE_GAP)
+        } else {
+            (0, self.h - rh)
+        };
+
+        // Bail out before adding any chests if no legal roboport site exists.
+        let has_rp_site = (ylo..=yhi).any(|y| {
+            (xlo..=xhi).any(|x| {
+                if !slot_free(self, x, y) {
+                    return false;
+                }
+                let z = Rect::new(x, y, rw, rh).expand(le);
+                gap_ok(z, &rp_zones, self.w, self.h, p.require_roboport_gap)
+                    && touches_any(z, &rp_zones)
+            })
+        });
+        if rp_zones.is_empty() && !has_rp_site {
+            return;
+        }
+
+        let centroid = |ids: &[EntityId]| -> (f64, f64) {
+            if ids.is_empty() {
+                return (p.base_layout.width as f64 * 0.5, p.base_layout.height as f64 * 0.5);
+            }
+            let (sx, sy) = ids.iter().fold((0.0, 0.0), |acc, &id| {
+                let (cx, cy) = p.base_layout.center(p.protos, id);
+                (acc.0 + cx, acc.1 + cy)
+            });
+            (sx / ids.len() as f64, sy / ids.len() as f64)
+        };
+
+        // Aggregate per-machine provider/requester chest throughput requirements.
+        let mut prod_need: HashMap<EntityId, (f64, (f64, f64))> = HashMap::new();
+        let mut cons_need: HashMap<EntityId, (f64, (f64, f64))> = HashMap::new();
+        let mut ext_prov_pos: Vec<(f64, f64)> = Vec::new();
+        let mut chests: Vec<Pos> = Vec::new();
+
+        for &(di, rate) in bot_demands {
+            let dem = &p.item_demands[di];
+            let cc = centroid(&dem.consumers);
+            let pc = centroid(&dem.producers);
+            if dem.producers.is_empty() {
+                let want = ((rate / 45.0) - 1e-9).ceil().max(1.0) as usize;
+                let mut free_tiles: Vec<(i32, Pos)> = (0..self.h)
+                    .flat_map(|y| (0..self.w).map(move |x| Pos(x, y)))
+                    .filter(|&pos| self.free(pos))
+                    .map(|pos| {
+                        let d = ((pos.0 as f64 + 0.5 - cc.0).abs()
+                            + (pos.1 as f64 + 0.5 - cc.1).abs()) as i32;
+                        let edge_pen = if pos.0 == self.w - 1 || pos.1 == self.h - 1 {
+                            20
+                        } else {
+                            0
+                        };
+                        (d + edge_pen, pos)
+                    })
+                    .collect();
+                free_tiles.sort_unstable_by_key(|x| x.0);
+                for &(_, pos) in free_tiles.iter().take(want) {
+                    self.add(PROV_CHEST, pos, 0, 0);
+                    chests.push(pos);
+                    ext_prov_pos.push((pos.0 as f64 + 0.5, pos.1 as f64 + 0.5));
+                }
+            } else {
+                let share = rate / dem.producers.len() as f64;
+                for &pe in &dem.producers {
+                    let e = prod_need.entry(pe).or_insert((0.0, cc));
+                    e.0 += share;
+                }
+            }
+            let cshare = rate / dem.consumers.len() as f64;
+            for &ce in &dem.consumers {
+                let e = cons_need.entry(ce).or_insert((0.0, pc));
+                e.0 += cshare;
+            }
+        }
+
+        let bulk_ips = inserter_throughput_ips(BULK);
+        let mut prov_pos: HashMap<EntityId, Vec<(f64, f64)>> = HashMap::new();
+        let mut req_pos: HashMap<EntityId, Vec<(f64, f64)>> = HashMap::new();
+
+        let mut place_machine_chests =
+            |b: &mut Board<'_>,
+             needs: HashMap<EntityId, (f64, (f64, f64))>,
+             provider: bool,
+             out_map: &mut HashMap<EntityId, Vec<(f64, f64)>>| {
+                let mut entries: Vec<_> = needs.into_iter().collect();
+                entries.sort_unstable_by_key(|&(id, _)| id);
+                let chest_name = if provider { PROV_CHEST } else { REQ_CHEST };
+                for (id, (rate, target)) in entries {
+                    let want = ((rate / bulk_ips) - 1e-9).ceil().max(1.0) as usize;
+                    let mut docks: Vec<(i32, Dock)> = b
+                        .docks(&[id], 1, provider)
+                        .into_iter()
+                        .filter(|d| b.free(d.arm) && b.free(d.tile))
+                        .map(|d| {
+                            let dist = ((d.tile.0 as f64 + 0.5 - target.0).abs()
+                                + (d.tile.1 as f64 + 0.5 - target.1).abs())
+                                as i32;
+                            // Prefer chests slightly inside the right/bottom edge so a single
+                            // [0..W-1, 0..H-1) orange box can cover all chests without wrapping.
+                            let edge_pen = if d.tile.0 == b.w - 1 || d.tile.1 == b.h - 1 {
+                                12
+                            } else {
+                                0
+                            };
+                            (dist + edge_pen, d)
+                        })
+                        .collect();
+                    docks.sort_unstable_by_key(|x| x.0);
+                    let mut placed = 0usize;
+                    for (_, d) in docks {
+                        if placed >= want {
+                            break;
+                        }
+                        if !b.free(d.arm) || !b.free(d.tile) {
+                            continue;
+                        }
+                        b.add(chest_name, d.tile, 0, 0);
+                        b.add(BULK, d.arm, d.dir, 0);
+                        chests.push(d.tile);
+                        out_map
+                            .entry(id)
+                            .or_default()
+                            .push((d.tile.0 as f64 + 0.5, d.tile.1 as f64 + 0.5));
+                        placed += 1;
+                    }
+                }
+            };
+
+        place_machine_chests(self, prod_need, true, &mut prov_pos);
+        place_machine_chests(self, cons_need, false, &mut req_pos);
+        if chests.is_empty() {
+            return;
+        }
+
+        // Compute chest centroid for tie-breaking and charging roboport placement.
+        let (csx, csy) = chests
+            .iter()
+            .fold((0.0, 0.0), |a, p| (a.0 + p.0 as f64 + 0.5, a.1 + p.1 as f64 + 0.5));
+        let chest_center = (csx / chests.len() as f64, csy / chests.len() as f64);
+
+        // 1. Place gap-safe connected roboports until all chests are covered.
+        let max_cover_rps = 16usize;
+        for _ in 0..max_cover_rps {
+            let uncovered: Vec<Pos> = chests
+                .iter()
+                .copied()
+                .filter(|c| !rp_zones.iter().any(|z| z.contains_tile(c.0, c.1)))
+                .collect();
+            if uncovered.is_empty() {
+                break;
+            }
+            let target = uncovered[0];
+            let mut best: Option<(usize, i32, i32, i32)> = None;
+            for y in ylo..=yhi {
+                for x in xlo..=xhi {
+                    if !slot_free(self, x, y) {
+                        continue;
+                    }
+                    let z = Rect::new(x, y, rw, rh).expand(le);
+                    if !touches_any(z, &rp_zones)
+                        || !gap_ok(z, &rp_zones, self.w, self.h, p.require_roboport_gap)
+                    {
+                        continue;
+                    }
+                    let cov = uncovered
+                        .iter()
+                        .filter(|c| z.contains_tile(c.0, c.1))
+                        .count();
+                    let cx = x + rw / 2;
+                    let cy = y + rh / 2;
+                    let d_tgt = (cx - target.0).abs() + (cy - target.1).abs();
+                    let d_cen = ((cx as f64 - chest_center.0).abs()
+                        + (cy as f64 - chest_center.1).abs()) as i32;
+                    let key = (cov, -d_tgt, -d_cen);
+                    if best.map_or(true, |b| key > (b.0, b.1, b.2)) {
+                        best = Some((cov, -d_tgt, -d_cen, y * self.w + x));
+                    }
+                }
+            }
+            let Some((_, _, _, idx)) = best else {
+                break;
+            };
+            let (rx, ry) = (idx % self.w, idx / self.w);
+            self.add(ROBOPORT, Pos(rx, ry), 0, 0);
+            rp_zones.push(Rect::new(rx, ry, rw, rh).expand(le));
+        }
+
+        // 2. Estimate empirical flight watts and top up connected roboports for the 2.0 MW/RP cap.
+        let mut total_watts = 0.0f64;
+        for &(di, rate) in bot_demands {
+            let dem = &p.item_demands[di];
+            let provs: Vec<(f64, f64)> = if dem.producers.is_empty() {
+                ext_prov_pos.clone()
+            } else {
+                dem.producers
+                    .iter()
+                    .flat_map(|id| prov_pos.get(id).into_iter().flatten().copied())
+                    .collect()
+            };
+            let reqs: Vec<(f64, f64)> = dem
+                .consumers
+                .iter()
+                .flat_map(|id| req_pos.get(id).into_iter().flatten().copied())
+                .collect();
+            if provs.is_empty() || reqs.is_empty() {
+                continue;
+            }
+            let mut dsum = 0.0;
+            for &(rx, ry) in &reqs {
+                let dmin = provs
+                    .iter()
+                    .map(|&(px, py)| ((rx - px).powi(2) + (ry - py).powi(2)).sqrt())
+                    .fold(f64::INFINITY, f64::min);
+                dsum += dmin.max(1.0);
+            }
+            let mean_dist = dsum / reqs.len() as f64;
+            total_watts += (rate / 4.0) * (mean_dist * 1.85) * ROBOT_ENERGY_PER_TILE_J;
+        }
+        let needed_rps = ((total_watts / ROBOPORT_CHARGING_CAPACITY_W) + 1e-6)
+            .ceil()
+            .max(1.0) as usize;
+        while rp_zones.len() < needed_rps {
+            let mut best: Option<(i32, i32)> = None;
+            for y in ylo..=yhi {
+                for x in xlo..=xhi {
+                    if !slot_free(self, x, y) {
+                        continue;
+                    }
+                    let z = Rect::new(x, y, rw, rh).expand(le);
+                    if !touches_any(z, &rp_zones)
+                        || !gap_ok(z, &rp_zones, self.w, self.h, p.require_roboport_gap)
+                    {
+                        continue;
+                    }
+                    let d = ((x as f64 + rw as f64 * 0.5 - chest_center.0).abs()
+                        + (y as f64 + rh as f64 * 0.5 - chest_center.1).abs())
+                        as i32;
+                    if best.map_or(true, |b| d < b.0) {
+                        best = Some((d, y * self.w + x));
+                    }
+                }
+            }
+            let Some((_, idx)) = best else {
+                break;
+            };
+            let (rx, ry) = (idx % self.w, idx / self.w);
+            self.add(ROBOPORT, Pos(rx, ry), 0, 0);
+            rp_zones.push(Rect::new(rx, ry, rw, rh).expand(le));
         }
     }
 
@@ -293,6 +634,9 @@ const LONG: &str = "long-handed-inserter";
 const BELT: &str = "express-transport-belt";
 const UG: &str = "express-underground-belt";
 const GROUND: &str = "pipe-to-ground";
+const ROBOPORT: &str = "roboport";
+const PROV_CHEST: &str = "passive-provider-chest";
+const REQ_CHEST: &str = "requester-chest";
 const DIRS: [u8; 4] = [0, 4, 8, 12];
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Debug)]
