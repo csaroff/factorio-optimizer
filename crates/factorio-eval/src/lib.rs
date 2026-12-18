@@ -854,8 +854,10 @@ mod tests {
         let result = evaluate_analytical(&input).unwrap();
         // 168/min automation packs = 2.8 items/s robot demand.
         close(result.logistics.demand_items_per_s, 168.0 / 60.0);
-        // 0.7 trips/s * 400 kJ = 280 kW charging demand, 56 kW per roboport.
-        close(result.logistics.charging_demand_w, (168.0 / 60.0 / 4.0) * 80.0 * 5_000.0);
+        // 0.7 trips/s * flight energy (distance + 3 kW airborne drain).
+        let trip_energy =
+            80.0 * 5_000.0 + (80.0 / 10.2) * logistics::ROBOT_AIRBORNE_DRAIN_W;
+        close(result.logistics.charging_demand_w, (168.0 / 60.0 / 4.0) * trip_energy);
         assert!(!result.logistics.charging_congested);
         assert!(result.power.robot_charging_w > 0.0);
         // Roboport idle draw joins the breakdown.

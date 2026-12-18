@@ -416,7 +416,22 @@ local function apply_entity_settings(ent, be, setup_errors, robot_tracker)
   end
   if be.bar then
     local chest = ent.get_inventory(defines.inventory.chest)
-    if chest then pcall(function() chest.set_bar(be.bar) end) end
+    if chest then
+      -- Blueprint JSON `bar` is 0-based (# open slots); Lua set_bar is 1-based
+      -- (set_bar(1) locks all slots, so bar=1 open slots requires set_bar(2)).
+      local target_bar = be.bar + 1
+      local ok_bar = pcall(function() chest.set_bar(target_bar) end)
+      local ok_rb, rb = pcall(function() return chest.get_bar() end)
+      if not (ok_bar and ok_rb and rb == target_bar) then
+        if setup_errors then
+          add_error(setup_errors, string.format(
+            "set_bar readback mismatch on %s at (%.1f,%.1f): expected %s, got %s",
+            ent.name, ent.position.x, ent.position.y,
+            tostring(target_bar), tostring(rb)
+          ))
+        end
+      end
+    end
   end
   if be.input_priority then
     pcall(function() ent.splitter_input_priority = be.input_priority end)
@@ -919,7 +934,13 @@ local function replenish_wagon_entry(entry)
     local cur = inv.get_item_count(spec.name)
     local deficit = (spec.target or 0) - cur
     if deficit > 0 then
-      added = added + insert_into_inventory(inv, spec.name, deficit)
+      local got = insert_into_inventory(inv, spec.name, deficit)
+      added = added + got
+      if got < deficit then
+        -- Clamp the target to what physically fit so we do not retry a doomed
+        -- over-capacity insert every refill interval.
+        spec.target = cur + got
+      end
     end
   end
   return added

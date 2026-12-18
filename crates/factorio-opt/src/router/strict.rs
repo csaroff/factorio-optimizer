@@ -26,7 +26,7 @@ use factorio_eval::logistics::{
 use factorio_layout::fluid::analyze_fluids;
 use factorio_layout::geometry::{cardinal_vector, Direction, Rect};
 use factorio_layout::layout::{EntityId, MAX_FLUIDBOXES};
-use factorio_layout::{IncrementalLayout, Layer, Layout, Role};
+use factorio_layout::{IncrementalLayout, Layer, Layout, ProtoTable, Role};
 
 use super::{
     belt_tier_and_ips, inserter_pickup_drop, inserter_throughput_ips, underground_belt_max_dist,
@@ -255,6 +255,71 @@ fn uf_union(par: &mut [usize], a: usize, b: usize) {
     }
 }
 
+/// Reject outward edge-facing belts/underground outputs/splitters whose target
+/// tile in an adjacent 2x2 stamp copy holds a belt facing head-on or perpendicular
+/// (side-load/mixed-lane seam collision).
+fn cross_seam_belt_violations(layout: &Layout, protos: &ProtoTable) -> Vec<String> {
+    let w = layout.width;
+    let h = layout.height;
+    if w <= 0 || h <= 0 {
+        return Vec::new();
+    }
+    let mut tiles: BTreeMap<(i32, i32), (Direction, bool)> = BTreeMap::new();
+    for id in layout.ids() {
+        let name = protos.get(layout.proto(id)).name.as_str();
+        let Some(_) = belt_tier_and_ips(name) else { continue };
+        let rect = layout.rect(protos, id);
+        let dir = layout.dir(id);
+        let is_splitter = name.contains("splitter");
+        let is_ug_out = name.contains("underground") && (layout.tag(id) & UNDERGROUND_OUTPUT_TAG) != 0;
+        if name.contains("underground") && !is_ug_out {
+            // Underground inputs go under the surface; they do not emit forward.
+            for (tx, ty) in rect.tiles() {
+                tiles.insert((tx, ty), (dir, true));
+            }
+            continue;
+        }
+        for (tx, ty) in rect.tiles() {
+            tiles.insert((tx, ty), (dir, is_splitter));
+        }
+    }
+    let mut out = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let offsets = [(0i32, 0i32), (w, 0), (0, h), (w, h)];
+    for &(ox, oy) in &offsets {
+        let copy_x = ox / w;
+        let copy_y = oy / h;
+        for (&(sx, sy), &(dir, _)) in &tiles {
+            let (dx, dy) = cardinal_vector(dir);
+            let (tx, ty) = (sx + dx, sy + dy);
+            let (gx, gy) = (ox + tx, oy + ty);
+            if gx < 0 || gy < 0 || gx >= 2 * w || gy >= 2 * h {
+                continue;
+            }
+            let ncx = gx.div_euclid(w);
+            let ncy = gy.div_euclid(h);
+            if ncx == copy_x && ncy == copy_y {
+                continue; // intra-stamp edge handled by the lane graph
+            }
+            let nx = gx.rem_euclid(w);
+            let ny = gy.rem_euclid(h);
+            let Some(&(ndir, _)) = tiles.get(&(nx, ny)) else { continue };
+            let kind = if ndir == opposite_dir(dir) {
+                "head_on"
+            } else if ndir != dir {
+                "side_load"
+            } else {
+                continue;
+            };
+            let key = format!("cross_seam_{kind}_belt:{sx},{sy}->{nx},{ny}");
+            if seen.insert(key.clone()) {
+                out.push(key);
+            }
+        }
+    }
+    out
+}
+
 /// Strict conserved physical verification of a routed factory `Layout`.
 ///
 /// Same parameters and return type as [`super::verify_routed_layout`], intended for
@@ -326,6 +391,12 @@ pub fn verify_factory_routes(
         violations.push(format!("roboport_gap:{}", report.roboport_zone_violations));
     }
 
+    // Seam collision check: outward edge belts/undergrounds/splitters must not
+    // feed head-on or side-load into a belt in the neighbouring 2x2 copy.
+    for msg in cross_seam_belt_violations(routed, protos) {
+        violations.push(msg);
+    }
+
     // 3. Physical fluid verification (exact connected fluid components + no fluid mixing).
     let fluid_report = analyze_fluids(protos, routed);
     if !fluid_report.mixed_systems.is_empty() {
@@ -354,18 +425,66 @@ pub fn verify_factory_routes(
     }
 
     let mut boundary_components: HashSet<usize> = HashSet::new();
+    let mut boundary_nodes: Vec<usize> = Vec::new();
     for id in routed.ids() {
         let p = protos.get(routed.proto(id));
         if p.name == "pipe" || p.name == "pipe-to-ground" {
             let (x, y) = routed.pos(id);
             if x == 0 || x == w - 1 || y == 0 || y == h - 1 {
-                if let Some(&node) = uf_idx.get(&(id, 0)) {
-                    let root = uf_find(&mut uf_parent, node);
-                    boundary_components.insert(root);
-                }
+                let node = get_node((id, 0), &mut uf_idx, &mut uf_parent);
+                let root = uf_find(&mut uf_parent, node);
+                boundary_components.insert(root);
+                boundary_nodes.push(node);
             }
         }
     }
+    for fd in &problem.fluid_demands {
+        for ep in &fd.endpoints {
+            if routed.is_alive(ep.0) && (ep.1 as usize) < MAX_FLUIDBOXES {
+                get_node(*ep, &mut uf_idx, &mut uf_parent);
+            }
+        }
+    }
+
+    // Directed fluid graph: ordinary pipe links are bidirectional, while a pump
+    // only conducts from its input fluidbox (0) to its output fluidbox (1).
+    let mut dir_adj: Vec<Vec<usize>> = vec![Vec::new(); uf_parent.len()];
+    for &((ea, fa), (eb, fb)) in &fluid_report.connections {
+        let na = uf_idx[&(ea, fa)];
+        let nb = uf_idx[&(eb, fb)];
+        if ea == eb && protos.get(routed.proto(ea)).name == "pump" {
+            // Pump flow runs from its output fluidbox (1) to input (0) in the
+            // entity's north-oriented port layout; rotation preserves the
+            // geometry, so a reversed pump blocks producer -> consumer paths.
+            if fa == 0 && fb == 1 {
+                dir_adj[nb].push(na);
+            } else if fb == 0 && fa == 1 {
+                dir_adj[na].push(nb);
+            }
+        } else {
+            dir_adj[na].push(nb);
+            dir_adj[nb].push(na);
+        }
+    }
+    let reach_from = |starts: &[usize]| -> Vec<bool> {
+        let mut seen = vec![false; dir_adj.len()];
+        let mut q = VecDeque::new();
+        for &s in starts {
+            if !seen[s] {
+                seen[s] = true;
+                q.push_back(s);
+            }
+        }
+        while let Some(u) = q.pop_front() {
+            for &v in &dir_adj[u] {
+                if !seen[v] {
+                    seen[v] = true;
+                    q.push_back(v);
+                }
+            }
+        }
+        seen
+    };
 
     let mut fluid_nets_satisfied = 0usize;
     if fluid_report.mixed_systems.is_empty() {
@@ -406,6 +525,65 @@ pub fn verify_factory_routes(
                     .map(|r| boundary_components.contains(&r))
                     .unwrap_or(false);
             }
+            // Directed producer/boundary -> consumer reachability through pumps.
+            if ok {
+                let fluid_name = match fd.fluid_id {
+                    1 => Some("water"),
+                    2 => Some("crude-oil"),
+                    3 => Some("heavy-oil"),
+                    4 => Some("light-oil"),
+                    5 => Some("petroleum-gas"),
+                    6 => Some("lubricant"),
+                    7 => Some("sulfuric-acid"),
+                    _ => None,
+                };
+                let mut producers: Vec<usize> = Vec::new();
+                let mut consumers: Vec<usize> = Vec::new();
+                if let Some(fluid_name) = fluid_name {
+                    for &ep in &fd.endpoints {
+                        let Some(&node) = uf_idx.get(&ep) else { continue };
+                        let Some(rdef) = routed.recipe(ep.0).and_then(|rid| problem.recipes.get(rid)) else {
+                            continue;
+                        };
+                        if rdef.results.iter().any(|(n, _)| n == fluid_name) {
+                            producers.push(node);
+                        }
+                        if rdef.ingredients.iter().any(|(n, _)| n == fluid_name) {
+                            consumers.push(node);
+                        }
+                    }
+                }
+                producers.sort_unstable();
+                producers.dedup();
+                consumers.sort_unstable();
+                consumers.dedup();
+                if !consumers.is_empty() {
+                    if fd.requires_boundary_port {
+                        let root = root_opt;
+                        let sources: Vec<usize> = boundary_nodes
+                            .iter()
+                            .copied()
+                            .filter(|&n| Some(uf_find(&mut uf_parent, n)) == root)
+                            .collect();
+                        if sources.is_empty() {
+                            ok = false;
+                        } else {
+                            let seen = reach_from(&sources);
+                            if consumers.iter().any(|&c| !seen[c]) {
+                                ok = false;
+                            }
+                        }
+                    } else if !producers.is_empty() {
+                        for &p in &producers {
+                            let seen = reach_from(&[p]);
+                            if consumers.iter().any(|&c| !seen[c]) {
+                                ok = false;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
             if ok {
                 fluid_nets_satisfied += 1;
             }
@@ -423,8 +601,8 @@ pub fn verify_factory_routes(
     let mut wagon_tile: HashMap<(i32, i32), EntityId> = HashMap::new();
     let mut roboports: Vec<(EntityId, Rect, u32)> = Vec::new();
     let mut inserters: Vec<InserterInfo> = Vec::new();
-    let mut belts: HashMap<(i32, i32), BeltTile> = HashMap::new();
-    let mut splitters: HashMap<EntityId, SplitterInfo> = HashMap::new();
+    let mut belts: BTreeMap<(i32, i32), BeltTile> = BTreeMap::new();
+    let mut splitters: BTreeMap<EntityId, SplitterInfo> = BTreeMap::new();
     let mut splitter_tile: HashMap<(i32, i32), EntityId> = HashMap::new();
 
     for id in routed.ids() {
@@ -526,7 +704,7 @@ pub fn verify_factory_routes(
         for j in (i + 1)..roboports.len() {
             let a = roboports[i].1;
             let b = roboports[j].1;
-            if a.x0 <= b.x1 && a.x1 >= b.x0 && a.y0 <= b.y1 && a.y1 >= b.y0 {
+            if a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0 {
                 uf_union(&mut rp_parent, i, j);
             }
         }
@@ -811,7 +989,7 @@ pub fn verify_factory_routes(
     let mut total_bot_ips = 0.0f64;
 
     // 7A. Conserved Direct Insertion (proportional split if multiple demands contend for an arm).
-    let mut ins_di_contenders: HashMap<EntityId, Vec<(usize, f64)>> = HashMap::new();
+    let mut ins_di_contenders: BTreeMap<EntityId, Vec<(usize, f64)>> = BTreeMap::new();
     for (di, dem) in problem.item_demands.iter().enumerate() {
         if remaining[di] <= EPS
             || !dem.allowed.direct_insertion
@@ -959,7 +1137,7 @@ pub fn verify_factory_routes(
         let mut ins_edge_handles: Vec<(EntityId, (usize, usize))> = Vec::new();
 
         // Internal producer sources for `item`.
-        let mut prod_budget: HashMap<EntityId, f64> = HashMap::new();
+        let mut prod_budget: BTreeMap<EntityId, f64> = BTreeMap::new();
         let mut has_external_demand = false;
         for &di in &dem_indices {
             let dem = &problem.item_demands[di];
@@ -999,7 +1177,7 @@ pub fn verify_factory_routes(
 
         // Strict external wagon sources for `item` (ONLY wagon with cargo -> filtered arm).
         if has_external_demand {
-            let mut chest_nodes: HashMap<EntityId, usize> = HashMap::new();
+            let mut chest_nodes: BTreeMap<EntityId, usize> = BTreeMap::new();
             for &(ai, wid, cid, _net, _pos) in &wagon_to_prov_ins {
                 if !has_cargo(&routed.logistics(wid).cargo, item) {
                     continue;
@@ -1152,6 +1330,7 @@ pub fn verify_factory_routes(
         di: usize,
         net: usize,
         ips: f64,
+        dist: f64,
     }
     let mut bot_allocs: Vec<BotAlloc> = Vec::new();
     let mut bot_watts_by_net: HashMap<usize, f64> = HashMap::new();
@@ -1165,7 +1344,7 @@ pub fn verify_factory_routes(
 
         // Collect available provider inserters per roboport network.
         // Entry: (ins_id, chest_center)
-        let mut provs_by_net: HashMap<usize, Vec<(EntityId, (f64, f64))>> = HashMap::new();
+        let mut provs_by_net: BTreeMap<usize, Vec<(EntityId, (f64, f64))>> = BTreeMap::new();
         if dem.producers.is_empty() {
             // Strict external import: ONLY cargo-wagon with cargo -> filtered arm -> passive provider.
             for &(ai, wid, _cid, net_opt, pos) in &wagon_to_prov_ins {
@@ -1204,7 +1383,7 @@ pub fn verify_factory_routes(
         }
 
         // Collect available requester inserters per roboport network (requiring matching request!).
-        let mut reqs_by_net: HashMap<usize, Vec<(EntityId, (f64, f64))>> = HashMap::new();
+        let mut reqs_by_net: BTreeMap<usize, Vec<(EntityId, (f64, f64))>> = BTreeMap::new();
         for &ce in &dem.consumers {
             if let Some(arms) = req_to_cons_ins.get(&ce) {
                 for &(ai, cid, net, pos) in arms {
@@ -1238,7 +1417,7 @@ pub fn verify_factory_routes(
                 }
             }
         }
-        pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
+        pairs.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)).then(a.3.cmp(&b.3)));
 
         for (dist, net, p_ins, r_ins) in pairs {
             if remaining[di] <= EPS {
@@ -1265,12 +1444,12 @@ pub fn verify_factory_routes(
 
             *bot_watts_by_net.entry(net).or_insert(0.0) += watts;
             *bot_fleet_by_net.entry(net).or_insert(0.0) += robots_needed;
-            bot_allocs.push(BotAlloc { di, net, ips: flow });
+            bot_allocs.push(BotAlloc { di, net, ips: flow, dist });
         }
     }
 
     // Enforce both roboport charging cap (2.0 MW/port) and robot fleet cap per network.
-    let mut net_scale: HashMap<usize, f64> = HashMap::new();
+    let mut net_scale: BTreeMap<usize, f64> = BTreeMap::new();
     let mut max_charge_util = 0.0f64;
     let mut total_charging_kw = 0.0f64;
 
@@ -1300,12 +1479,23 @@ pub fn verify_factory_routes(
         net_scale.insert(net, scale);
     }
 
+    let mut bot_dist_num = 0.0f64;
+    let mut bot_dist_den = 0.0f64;
     for alloc in bot_allocs {
         let scale = net_scale.get(&alloc.net).copied().unwrap_or(0.0);
         let got = alloc.ips * scale;
         delivered[alloc.di] += got;
         total_bot_ips += got;
+        if got > EPS {
+            bot_dist_num += got * alloc.dist;
+            bot_dist_den += got;
+        }
     }
+    let bot_loaded_flight_tiles = if bot_dist_den > EPS {
+        bot_dist_num / bot_dist_den
+    } else {
+        0.0
+    };
 
     // 8. Summarize totals and exact per-demand `min_demand_fraction`.
     let total_req_ips: f64 = problem
@@ -1404,6 +1594,7 @@ pub fn verify_factory_routes(
         belt_ips: total_belt_ips,
         bot_ips: total_bot_ips,
         bot_charging_utilization: max_charge_util,
+        bot_loaded_flight_tiles,
         added_entities,
         added_tiles,
         added_power_kw,

@@ -252,6 +252,7 @@ pub fn verify_tiled_fluids(
     let mut surface: Vec<(TiledNode, WorldPort)> = Vec::new();
     let mut by_tile: HashMap<(i32, i32), Vec<(TiledNode, WorldPort)>> = HashMap::new();
     let mut underground: Vec<(TiledNode, WorldPort)> = Vec::new();
+    let mut node_tile: HashMap<TiledNode, (i32, i32)> = HashMap::new();
 
     for (copy, &(ox, oy)) in copy_offsets.iter().enumerate() {
         let copy = copy as u8;
@@ -271,6 +272,7 @@ pub fn verify_tiled_fluids(
                 };
                 let key = (copy, id, port.fluidbox);
                 ensure_node(key, &mut parent);
+                node_tile.insert(key, shifted.tile);
                 if shifted.underground.is_some() {
                     underground.push((key, shifted));
                 } else {
@@ -355,9 +357,25 @@ pub fn verify_tiled_fluids(
         comp_has_outward.insert(root);
     }
 
+    // Bounding-box extent of every fluid component in the tiled grid. Factorio
+    // 2.1's max_pipeline_extent is 320 tiles per axis.
+    let mut comp_bounds: HashMap<usize, (i32, i32, i32, i32)> = HashMap::new();
+    for (&key, &i) in &index {
+        let Some(&(x, y)) = node_tile.get(&key) else { continue };
+        let root = uf_find(&mut parent, i);
+        let e = comp_bounds
+            .entry(root)
+            .or_insert((x, y, x, y));
+        e.0 = e.0.min(x);
+        e.1 = e.1.min(y);
+        e.2 = e.2.max(x);
+        e.3 = e.3.max(y);
+    }
+
     let mut roots: Vec<usize> = comp_fluids.keys().copied().collect();
     roots.sort_unstable();
-    // Pass 1: check fluid mixing across all components (intra-copy and cross-seam).
+    // Pass 1: check fluid mixing across all components (intra-copy and cross-seam)
+    // and enforce the 320-tile maximum pipeline extent.
     for &root in &roots {
         let fluids = comp_fluids.get_mut(&root).unwrap();
         fluids.sort_unstable();
@@ -367,6 +385,16 @@ pub fn verify_tiled_fluids(
                 "fluid mixing in 2x2 tiled grid: component carries fluids {:?} (copies mask {copies:#06b})",
                 fluids
             ));
+        }
+        if let Some(&(minx, miny, maxx, maxy)) = comp_bounds.get(&root) {
+            let ex = maxx - minx;
+            let ey = maxy - miny;
+            if ex > 320 || ey > 320 {
+                let copies = comp_copies.get(&root).copied().unwrap_or(0);
+                return Err(format!(
+                    "fluid pipeline extent {ex}x{ey} exceeds 320-tile limit (copies mask {copies:#06b})"
+                ));
+            }
         }
     }
     // Pass 2: every labelled import component must have an outward free surface socket

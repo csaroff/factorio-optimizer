@@ -2,6 +2,7 @@
 //! realistic multi-recipe Nauvis stamp, exact beacon geometry, capacity
 //! errors, and Metal/CPU proposal parity on the bridged base.
 
+use crate::proposals::NO_RECIPE;
 use factorio_data::Catalog;
 use factorio_eval::bridge::{proto_table_from_catalog, RecipeIndex};
 use factorio_layout::{EntitySpec, Layout, ProtoTable, NORTH};

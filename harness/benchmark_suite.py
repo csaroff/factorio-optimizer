@@ -248,7 +248,7 @@ def is_electric(name):
 
 
 def auto_power(layout, margin=2.0):
-    """Greedy internal-substation coverage for all electric entities."""
+    """Greedy internal-substation coverage with chained <=18-tile wire reach."""
     electric = [
         (ent, pos)
         for (rect, ent) in layout.rects
@@ -257,35 +257,52 @@ def auto_power(layout, margin=2.0):
     ]
     targets = [(ent["name"], ent["position"]["x"], ent["position"]["y"]) for ent, _ in electric]
     remaining = list(range(len(targets)))
+    subs = []
+
+    def covered_by(cx, cy, idx):
+        _, tx, ty = targets[idx]
+        return abs(tx - cx) <= 8.9 and abs(ty - cy) <= 8.9
+
+    def connected(cx, cy):
+        return not subs or any((cx - sx) ** 2 + (cy - sy) ** 2 <= 18.0 * 18.0 - 1e-6 for sx, sy in subs)
+
     while remaining:
-        # Pick an uncovered entity and search for a free 2x2 substation spot that covers it.
         first = remaining[0]
         _, ex, ey = targets[first]
         best = None
         for cy in range(max(1, int(ey - 9)), min(layout.h - 1, int(ey + 9) + 2)):
             for cx in range(max(1, int(ex - 9)), min(layout.w - 1, int(ex + 9) + 2)):
                 rect = (cx - 1, cy - 1, cx + 1, cy + 1)
-                if not layout.is_free(rect):
+                if not layout.is_free(rect) or not connected(cx, cy):
                     continue
-                covered = 0
-                for idx in remaining:
-                    _, tx, ty = targets[idx]
-                    if abs(tx - cx) <= 8.9 and abs(ty - cy) <= 8.9:
-                        covered += 1
+                covered = sum(1 for idx in remaining if covered_by(cx, cy, idx))
                 if covered == 0:
                     continue
                 score = (covered, -abs(cx - ex) - abs(cy - ey))
                 if best is None or score > best[0]:
                     best = (score, cx, cy)
+        if best is None and subs:
+            # No connected substation can directly cover the target; place a
+            # relay within wire reach of the existing island, closest to target.
+            relay = None
+            for cy in range(1, layout.h - 2):
+                for cx in range(1, layout.w - 2):
+                    rect = (cx - 1, cy - 1, cx + 1, cy + 1)
+                    if not layout.is_free(rect) or not connected(cx, cy):
+                        continue
+                    d2 = (cx - ex) ** 2 + (cy - ey) ** 2
+                    if relay is None or d2 < relay[0]:
+                        relay = (d2, cx, cy)
+            if relay is not None:
+                _, cx, cy = relay
+                lay_covered = sum(1 for idx in remaining if covered_by(cx, cy, idx))
+                best = ((lay_covered, -(abs(cx - ex) + abs(cy - ey))), cx, cy)
         if best is None:
-            raise RuntimeError(f"cannot place substation for {targets[first]} in {layout.w}x{layout.h}")
+            raise RuntimeError(f"cannot place connected substation for {targets[first]} in {layout.w}x{layout.h}")
         _, cx, cy = best
         layout.add("substation", cx, cy)
-        remaining = [
-            idx
-            for idx in remaining
-            if not (abs(targets[idx][1] - cx) <= 8.9 and abs(targets[idx][2] - cy) <= 8.9)
-        ]
+        subs.append((cx, cy))
+        remaining = [idx for idx in remaining if not covered_by(cx, cy, idx)]
 
 
 # ---------------------------------------------------------------------------
@@ -1056,11 +1073,11 @@ def build_full_7pack():
 
     # Two train input stops and six single-item raw wagons on vertical spurs.
     raw_wagons = [
-        ("iron-plate", 6000),
-        ("copper-plate", 6000),
-        ("steel-plate", 6000),
-        ("coal", 4000),
-        ("stone", 4000),
+        ("iron-plate", 4000),
+        ("copper-plate", 4000),
+        ("steel-plate", 4000),
+        ("coal", 2000),
+        ("stone", 2000),
         ("space-science-pack", 80000),
     ]
     for i, (item, count) in enumerate(raw_wagons):
@@ -1255,6 +1272,27 @@ def build_full_7pack():
         ],
     }
     route_fluid_networks(lay, networks)
+    # Top-edge crude-oil and water collector rows. Refineries and water pump at
+    # the south edge face south (basic crude at x=9..42; advanced water at
+    # x=59.5, crude at x=61.5; water pump at x=66.5).
+    # - Crude runs along y=0.5 from x=0..57, jumps under the x=59.5 water tap
+    #   via pipe-to-ground (58.5 east -> 60.5 west) to x=61.5, reaching the
+    #   left exterior edge.
+    # - Water taps at (59.5, 0.5..1.5) and (66.5, 0.5..1.5) join a y=2.5 trunk
+    #   from x=59..99 to the right exterior edge.
+    for px in range(0, 58):
+        if lay.is_free(bbox("pipe", px + 0.5, 0.5)):
+            lay.add("pipe", px + 0.5, 0.5, _pipe_net=None)
+    lay.add("pipe-to-ground", 58.5, 0.5, direction=12, _pipe_net=None)
+    lay.add("pipe-to-ground", 60.5, 0.5, direction=4, _pipe_net=None)
+    lay.add("pipe", 61.5, 0.5, _pipe_net=None)
+    for wx in (59.5, 66.5):
+        for py in (0.5, 1.5):
+            if lay.is_free(bbox("pipe", wx, py)):
+                lay.add("pipe", wx, py, _pipe_net=None)
+    for px in range(59, 100):
+        if lay.is_free(bbox("pipe", px + 0.5, 2.5)):
+            lay.add("pipe", px + 0.5, 2.5, _pipe_net=None)
 
     specs = []
     def add_specs(recipe, n):

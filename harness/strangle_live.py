@@ -16,7 +16,7 @@ CASES = OUT / "cases"
 SPEC = {
     "hybrid_smoke": {"warmup": 36000, "measure": 7200, "expect_rust": True, "expect_live": True},
     "interior_power": {"warmup": 3600, "measure": 3600, "expect_rust": False, "expect_live": False},
-    "bar_one": {"warmup": 3600, "measure": 3600, "expect_rust": True, "expect_live": True},
+    "bar_one": {"warmup": 18000, "measure": 7200, "expect_rust": True, "expect_live": True},
     "requests_one": {"warmup": 3600, "measure": 3600, "expect_rust": False, "expect_live": False},
     "wagon_one": {"warmup": 3600, "measure": 3600, "expect_rust": False, "expect_live": False},
     "backwards_pump": {"warmup": 3600, "measure": 3600, "expect_rust": False, "expect_live": False},

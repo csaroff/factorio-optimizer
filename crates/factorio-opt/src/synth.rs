@@ -415,49 +415,59 @@ fn extract_demands_from_flows(
         });
     }
 
-    let mut producers = BTreeMap::<&str, Vec<(EntityId, f64)>>::new();
-    let mut consumers = BTreeMap::<&str, Vec<(EntityId, f64)>>::new();
+    // Aggregate producers across ALL recipes that output each item, weighted by
+    // actual output rate (`rate * result_amount * (1 + prod) * share`). Multiple
+    // recipes producing the same item must normalize together, not per-recipe.
+    let mut producer_weights = BTreeMap::<String, BTreeMap<EntityId, f64>>::new();
+    let mut sink_totals = BTreeMap::<(String, EntityId), f64>::new();
     for (&rid, &rate) in &recipe_crafts_s {
         let recipe = &recipes.recipes[rid];
         for (id, share) in shares(&by_recipe[&rid]) {
-            for (name, _) in &recipe.results {
+            let prod_mult = 1.0
+                + layout
+                    .modules(id)
+                    .iter()
+                    .filter_map(|m| protos.modules.get(m as usize))
+                    .map(|m| f64::from(m.effect.productivity) * 1e-3)
+                    .sum::<f64>();
+            for (name, amount) in &recipe.results {
                 if !is_fluid_name(name) {
-                    producers.entry(name).or_default().push((id, share));
+                    *producer_weights
+                        .entry(name.clone())
+                        .or_default()
+                        .entry(id)
+                        .or_default() += rate * amount * prod_mult * share;
                 }
             }
             for (name, amount) in &recipe.ingredients {
                 if !is_fluid_name(name) {
-                    consumers.entry(name).or_default().push((id, rate * amount * share));
+                    *sink_totals.entry((name.clone(), id)).or_default() += rate * amount * share;
                 }
             }
         }
     }
     for (lab, share) in shares(&labs) {
         for &name in PRODUCED_SCIENCE_PACKS.iter().chain([&"space-science-pack"]) {
-            consumers.entry(name).or_default().push((lab, eval.spm / 60. * share));
+            *sink_totals.entry((name.to_string(), lab)).or_default() += eval.spm / 60. * share;
         }
     }
     let mut item_demands = Vec::new();
-    for (item, sinks) in consumers {
-        for (sink, ips) in sinks {
-            let mut demand = |source: Option<EntityId>, fraction: f64| {
-                item_demands.push(ItemFlowDemand {
-                    name: format!("{item}:{source:?}->{sink}"),
-                    item: item.into(),
-                    producers: source.into_iter().collect(),
-                    consumers: vec![sink],
-                    required_ips: ips * fraction,
-                    allowed,
-                });
-            };
-            if let Some(sources) = producers.get(item) {
-                for &(source, fraction) in sources {
-                    demand(Some(source), fraction);
-                }
-            } else {
-                demand(None, 1.);
-            }
-        }
+    for ((item, sink), ips) in sink_totals {
+        let mut weighted: Vec<(EntityId, f64)> = producer_weights
+            .get(&item)
+            .map(|m| m.iter().map(|(&id, &w)| (id, w)).collect())
+            .unwrap_or_default();
+        // Deterministic ordering by descending actual output weight, then ID.
+        weighted.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+        let producers: Vec<EntityId> = weighted.into_iter().map(|(id, _)| id).collect();
+        item_demands.push(ItemFlowDemand {
+            name: format!("{item}:{sink}"),
+            item,
+            producers,
+            consumers: vec![sink],
+            required_ips: ips,
+            allowed,
+        });
     }
     (fluid_demands, item_demands)
 }
@@ -489,6 +499,64 @@ pub struct FactoryGrade {
     pub belt_ips: f64,
     pub bot_ips: f64,
     pub bot_charging_utilization: f64,
+}
+
+/// Verify each of the four 2x2 stamp copies has at least one substation within
+/// the live harness's 18-tile wire reach of the external perimeter big-pole ring
+/// (4 tiles outside the full 2x2 grid). Interior-only substations die in live.
+fn external_power_reach_violations(layout: &Layout, protos: &ProtoTable) -> Vec<String> {
+    use factorio_layout::Role;
+    let w = layout.width;
+    let h = layout.height;
+    if w <= 0 || h <= 0 {
+        return Vec::new();
+    }
+    let margin = 4.0f64;
+    let full_w = 2.0 * w as f64;
+    let full_h = 2.0 * h as f64;
+    let left_x = -margin;
+    let right_x = full_w + margin;
+    let top_y = -margin;
+    let bottom_y = full_h + margin;
+    let step = 24.0f64;
+    let mut ring: Vec<(f64, f64)> = Vec::new();
+    let mut add_segment = |x1: f64, y1: f64, x2: f64, y2: f64, include_start: bool, include_end: bool| {
+        let (dx, dy) = (x2 - x1, y2 - y1);
+        let dist = (dx * dx + dy * dy).sqrt();
+        let n = (dist / step).ceil().max(1.0) as i32;
+        let start_k = if include_start { 0 } else { 1 };
+        let end_k = if include_end { n } else { n - 1 };
+        for k in start_k..=end_k {
+            let t = k as f64 / n as f64;
+            ring.push((x1 + dx * t, y1 + dy * t));
+        }
+    };
+    add_segment(left_x, top_y, right_x, top_y, true, true);
+    add_segment(right_x, top_y, right_x, bottom_y, false, true);
+    add_segment(right_x, bottom_y, left_x, bottom_y, false, true);
+    add_segment(left_x, bottom_y, left_x, top_y, false, false);
+
+    let subs: Vec<(f64, f64)> = layout
+        .ids()
+        .filter(|&id| matches!(protos.get(layout.proto(id)).role, Role::Substation { .. }))
+        .map(|id| layout.center(protos, id))
+        .collect();
+    let offsets = [(0.0, 0.0), (w as f64, 0.0), (0.0, h as f64), (w as f64, h as f64)];
+    let mut out = Vec::new();
+    for (ci, &(ox, oy)) in offsets.iter().enumerate() {
+        let reachable = subs.iter().any(|&(sx, sy)| {
+            let (gx, gy) = (sx + ox, sy + oy);
+            ring.iter().any(|&(px, py)| {
+                let dx = px - gx;
+                let dy = py - gy;
+                dx * dx + dy * dy <= 18.0 * 18.0 + 1e-4
+            })
+        });
+        if !reachable {
+            out.push(format!("external_power_unreachable:copy{ci}"));
+        }
+    }
+    out
 }
 
 fn is_allowed_contract_entity(name: &str) -> bool {
@@ -581,7 +649,7 @@ pub fn verify_and_evaluate_factory(
     }) {
         return zero_grade(label, vec!["invalid_geometry_or_module".into()], w, h, area_tiles, layout.len(), 0, 0, 0, 0);
     }
-    if let Err(reason) = contract::check_imports(layout, protos) {
+    if let Err(reason) = contract::check_imports(layout, protos, recipes) {
         violations.push(reason);
     }
 
@@ -708,6 +776,9 @@ pub fn verify_and_evaluate_factory(
         }
     };
 
+    for msg in external_power_reach_violations(&checked, protos) {
+        violations.push(msg);
+    }
     if let Err(reason) = factorio_layout::verify_tiled_fluids(&checked, protos, FLUID_WATER, FLUID_CRUDE_OIL) {
         violations.push(reason);
     }
@@ -724,6 +795,7 @@ pub fn verify_and_evaluate_factory(
         default_robot_fraction: 0.0,
         loaded_flight_tiles: 25.0,
         empty_flight_tiles: 22.0,
+        measured_loaded_flight_tiles: None,
         roboport_params: RoboportParams::default(),
         supplies: factorio_eval::nauvis_benchmark_supplies(1e9, 1e9, 1e9, 1e9),
         transport_caps: Vec::new(),
@@ -810,6 +882,11 @@ pub fn verify_and_evaluate_factory(
     // 5. Re-evaluate power & UPS using the ACTUAL physically measured bot share!
     let total_phys_ips = (phys.di_ips + phys.belt_ips + phys.bot_ips).max(1e-9);
     let actual_bot_frac = (phys.bot_ips / total_phys_ips).clamp(0.0, 1.0);
+    let measured_loaded = if phys.bot_loaded_flight_tiles > 0.0 {
+        Some(phys.bot_loaded_flight_tiles)
+    } else {
+        None
+    };
     let final_cfg = LayoutEvalConfig {
         robot_count: if actual_bot_frac > 1e-6 {
             robot_count
@@ -819,6 +896,7 @@ pub fn verify_and_evaluate_factory(
         default_robot_fraction: actual_bot_frac,
         loaded_flight_tiles: 25.0,
         empty_flight_tiles: 22.0,
+        measured_loaded_flight_tiles: measured_loaded,
         roboport_params: RoboportParams::default(),
         supplies: factorio_eval::nauvis_benchmark_supplies(1e9, 1e9, 1e9, 1e9),
         transport_caps: Vec::new(),

@@ -318,7 +318,8 @@ end
 
 local function make_inventory(capacity)
   local items = {}
-  return {
+  local inv
+  inv = {
     _items = items,
     _capacity = capacity or 40,
     insert = function(spec)
@@ -349,8 +350,16 @@ local function make_inventory(capacity)
       end
       return out
     end,
-    set_bar = function(b) end,
+    _bar = nil,
+    set_bar = function(b)
+      if type(b) ~= "number" or b < 1 then
+        error("LuaInventory.set_bar is 1-based, got " .. tostring(b))
+      end
+      inv._bar = b
+    end,
+    get_bar = function() return inv._bar end,
   }
+  return inv
 end
 
 local function make_entity(spec)
@@ -665,6 +674,51 @@ print(helpers.table_to_json(out))
 # ---------------------------------------------------------------------------
 # 1. type = be.type (underground-belt output mode + readback)
 # ---------------------------------------------------------------------------
+
+
+def test_blueprint_bar_zero_based_translates_to_lua_one_based():
+    """Blueprint JSON `bar` counts open slots (0-based); Lua set_bar is 1-based."""
+    bp = {
+        "blueprint": {
+            "entities": [
+                {"entity_number": 1, "name": "substation", "position": {"x": 5, "y": 5}},
+                {
+                    "entity_number": 2,
+                    "name": "passive-provider-chest",
+                    "position": {"x": 2.5, "y": 2.5},
+                    "bar": 1,  # 1 open slot in blueprint JSON -> Lua set_bar(2)
+                },
+            ]
+        }
+    }
+    out = run_control_lua(
+        {
+            "mode": "measure",
+            "blueprint": bp,
+            "config": {
+                "grid": [1, 1],
+                "stamp_width": 10,
+                "stamp_height": 10,
+                "warmup_ticks": 1,
+                "measure_ticks": 2,
+            },
+            "result_filename": "res.json",
+        },
+        ticks=5,
+        extra_lua_after="""
+local info = {}
+for _, e in ipairs(MOCK_ALL_ENTITIES()) do
+  if e.name == "passive-provider-chest" then
+    local chest = e.get_inventory(defines.inventory.chest)
+    info.bar = chest.get_bar()
+  end
+end
+MOCK_EXTRA_OUTPUT = info
+""",
+    )
+    assert out["extra"]["bar"] == 2
+    res = out["result"]
+    assert not res["setup"]["errors"], res["setup"]["errors"]
 
 
 def test_underground_belt_preserves_output_type():

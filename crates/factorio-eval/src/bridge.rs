@@ -191,10 +191,22 @@ pub fn proto_table_from_catalog(catalog: &Catalog) -> ProtoTable {
                 } else {
                     None
                 };
+                // Pumps have one prototype fluidbox with directed connections:
+                // preserve `flow_direction` as separate input (0) / output (1)
+                // fluidboxes so a reversed pump blocks producer -> consumer flow.
+                let fluidbox = if name == "pump" {
+                    match conn.flow_direction.as_deref() {
+                        Some("output") => 1,
+                        Some("input") => 0,
+                        _ => fb_idx as u8,
+                    }
+                } else {
+                    fb_idx as u8
+                };
                 ports.push(FluidPort {
                     tile: (tx_u8, ty_u8),
                     dir,
-                    fluidbox: fb_idx as u8,
+                    fluidbox,
                     underground,
                 });
             }
@@ -599,6 +611,9 @@ pub struct LayoutEvalConfig {
     pub default_robot_fraction: f64,
     pub loaded_flight_tiles: f64,
     pub empty_flight_tiles: f64,
+    /// Flow-weighted router distance when available; overrides the per-machine
+    /// nearest-provider heuristic in `evaluate_layout`.
+    pub measured_loaded_flight_tiles: Option<f64>,
     pub roboport_params: RoboportParams,
     pub supplies: Vec<Supply>,
     pub transport_caps: Vec<(CapScope, f64)>,
@@ -611,6 +626,7 @@ impl Default for LayoutEvalConfig {
             default_robot_fraction: 1.0,
             loaded_flight_tiles: 30.0,
             empty_flight_tiles: 25.0,
+            measured_loaded_flight_tiles: None,
             roboport_params: RoboportParams::default(),
             supplies: crate::nauvis_benchmark_supplies(1e9, 1e9, 1e9, 1e9),
             transport_caps: Vec::new(),
@@ -810,9 +826,9 @@ pub fn evaluate_layout(
     let mut fluid_entity_count = 0.0;
     let mut arm_capacities_ips: Vec<f64> = Vec::new();
 
-    // Track recipe centroids to estimate realistic robot travel distance if not overridden.
-    // Ordered so the flight-distance estimate below is deterministic.
-    let mut recipe_pos_sum: BTreeMap<RecipeId, (f64, f64, usize)> = BTreeMap::new();
+    // Track every machine center per recipe for per-machine nearest-provider
+    // robot flight distance (deterministic order).
+    let mut recipe_machines: BTreeMap<RecipeId, Vec<(f64, f64)>> = BTreeMap::new();
 
     for id in layout.ids() {
         let pid = layout.proto(id);
@@ -868,10 +884,7 @@ pub fn evaluate_layout(
                         beff_c: b_eff.consumption,
                     };
                     *machine_groups.entry(key).or_insert(0) += 1;
-                    let entry = recipe_pos_sum.entry(rid).or_insert((0.0, 0.0, 0));
-                    entry.0 += cx;
-                    entry.1 += cy;
-                    entry.2 += 1;
+                    recipe_machines.entry(rid).or_default().push((cx, cy));
                 }
             }
             Role::Roboport { .. } => {
@@ -984,34 +997,53 @@ pub fn evaluate_layout(
             .unwrap_or_else(|| ModuleLoadout::plain(2, MODULE_PRODUCTIVITY_2)),
     };
 
-    // Estimate mean loaded flight distance from producer/consumer recipe centroids when present.
+    // Estimate mean loaded flight distance from per-machine nearest-provider
+    // distances (immune to centroid collapse on symmetric rings). A router's
+    // flow-weighted measured distance overrides this when available.
     let mut loaded_dist = config.loaded_flight_tiles;
-    if recipe_pos_sum.len() >= 2 {
-        let mut dist_sum = 0.0;
-        let mut pairs = 0usize;
-        let mut item_producer: BTreeMap<&str, (f64, f64)> = BTreeMap::new();
-        for (&rid, &(sx, sy, n)) in &recipe_pos_sum {
+    if let Some(measured) = config.measured_loaded_flight_tiles {
+        if measured.is_finite() && measured > 0.0 {
+            loaded_dist = measured.max(3.0);
+        }
+    } else {
+        let mut producer_positions: BTreeMap<&str, Vec<(f64, f64)>> = BTreeMap::new();
+        for (&rid, positions) in &recipe_machines {
             if let Some(rdef) = recipes.get(rid) {
-                let c = (sx / n as f64, sy / n as f64);
                 for (out_item, _) in &rdef.results {
-                    item_producer.insert(out_item.as_str(), c);
+                    if is_fluid_name(out_item) {
+                        continue;
+                    }
+                    producer_positions
+                        .entry(out_item.as_str())
+                        .or_default()
+                        .extend(positions.iter().copied());
                 }
             }
         }
-        for (&rid, &(sx, sy, n)) in &recipe_pos_sum {
-            if let Some(rdef) = recipes.get(rid) {
-                let c = (sx / n as f64, sy / n as f64);
-                for (in_item, _) in &rdef.ingredients {
-                    if let Some(&(px, py)) = item_producer.get(in_item.as_str()) {
-                        let d = ((c.0 - px).powi(2) + (c.1 - py).powi(2)).sqrt();
-                        dist_sum += d;
-                        pairs += 1;
+        let mut dist_sum = 0.0;
+        let mut pairs = 0.0f64;
+        for (&rid, positions) in &recipe_machines {
+            let Some(rdef) = recipes.get(rid) else { continue };
+            for (in_item, amount) in &rdef.ingredients {
+                if is_fluid_name(in_item) {
+                    continue;
+                }
+                let Some(provs) = producer_positions.get(in_item.as_str()) else { continue };
+                let weight = amount.max(1.0);
+                for &(cx, cy) in positions {
+                    let nearest = provs
+                        .iter()
+                        .map(|&(px, py)| ((cx - px).powi(2) + (cy - py).powi(2)).sqrt())
+                        .fold(f64::INFINITY, f64::min);
+                    if nearest.is_finite() {
+                        dist_sum += nearest * weight;
+                        pairs += weight;
                     }
                 }
             }
         }
-        if pairs > 0 {
-            loaded_dist = (dist_sum / pairs as f64).max(3.0);
+        if pairs > 0.0 {
+            loaded_dist = (dist_sum / pairs).max(3.0);
         }
     }
 

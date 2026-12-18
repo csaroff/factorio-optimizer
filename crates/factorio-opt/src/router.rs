@@ -197,6 +197,8 @@ pub struct ScenarioGrade {
     pub belt_ips: f64,
     pub bot_ips: f64,
     pub bot_charging_utilization: f64,
+    #[serde(default)]
+    pub bot_loaded_flight_tiles: f64,
     pub added_entities: usize,
     pub added_tiles: u64,
     pub added_power_kw: f64,
@@ -876,6 +878,7 @@ pub fn verify_routed_layout(
         belt_ips: total_belt_ips,
         bot_ips: total_bot_ips,
         bot_charging_utilization: max_charge_util,
+        bot_loaded_flight_tiles: 0.0,
         added_entities,
         added_tiles,
         added_power_kw,

@@ -241,7 +241,7 @@ fn occupied(layout: &Layout, protos: &ProtoTable, x: i32, y: i32) -> bool {
 /// Convert Cartesian per-source demands into one aggregate demand per (item, sink),
 /// preserving the true per-sink flow and routing partition.
 fn aggregate_demands(
-    base: &Layout,
+    _base: &Layout,
     protos: &ProtoTable,
     recipes: &RecipeIndex,
     old: &[ItemFlowDemand],
@@ -266,16 +266,6 @@ fn aggregate_demands(
     }
     let mut out = Vec::new();
     for ((item, sink), mut a) in acc {
-        // The old extractor emits one normalized share-sum per producer recipe.
-        // Divide by the number of distinct producer recipes to recover the real
-        // per-sink ingredient rate.
-        let mut recipe_ids = HashSet::new();
-        for &pid in &a.producers {
-            if let Some(rid) = base.recipe(pid) {
-                recipe_ids.insert(rid);
-            }
-        }
-        let divisor = recipe_ids.len().max(1) as f64;
         let mut producers: Vec<_> = a.producers.drain().collect();
         producers.sort_unstable();
         let allowed = if item == "battery" {
@@ -296,7 +286,7 @@ fn aggregate_demands(
             item,
             producers,
             consumers: vec![a.sink],
-            required_ips: a.total / divisor,
+            required_ips: a.total,
             allowed,
         });
     }
@@ -367,14 +357,18 @@ fn finalize_logistics(
             }
         } else if let Some(rdef) = layout.recipe(machine).and_then(|r| recipes.get(r)) {
             let mut seen = HashSet::new();
-            for (item, _) in &rdef.ingredients {
+            for (item, amount) in &rdef.ingredients {
                 if factorio_eval::bridge::is_fluid_name(item)
                     || item == "battery"
                     || !seen.insert(item.clone())
                 {
                     continue;
                 }
-                let count = if item.ends_with("science-pack") { 10 } else { 24 };
+                let count = if item.ends_with("science-pack") {
+                    10
+                } else {
+                    24u32.max(amount.ceil() as u32)
+                };
                 items.push((item.clone(), count));
             }
         }

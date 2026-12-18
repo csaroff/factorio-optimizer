@@ -28,6 +28,10 @@ pub const WORKER_ROBOT_SPEED_BONUS_L5: f64 = 2.4;
 pub const WORKER_ROBOT_CARGO_L3: f64 = 4.0;
 /// Flight energy per tile (`energy_per_move`, charged per distance).
 pub const ROBOT_ENERGY_PER_TILE_J: f64 = 5_000.0;
+/// Vanilla logistic robot airborne drain: `energy_per_tick = 0.05 kJ` (50 J/tick
+/// at 60 ticks/s = 3 kW per airborne robot).
+pub const ROBOT_ENERGY_PER_TICK_J: f64 = 50.0;
+pub const ROBOT_AIRBORNE_DRAIN_W: f64 = ROBOT_ENERGY_PER_TICK_J * 60.0;
 pub const ROBOT_BATTERY_J: f64 = 1_500_000.0;
 /// Roboport constant draw.
 pub const ROBOPORT_BASE_POWER_W: f64 = 50_000.0;
@@ -145,8 +149,10 @@ pub fn analyze_robot_network(
         return report; // no fleet, no logistics
     }
     let distance = (demand.loaded_flight_tiles + demand.empty_flight_tiles).max(0.0);
-    report.round_trip_flight_s = distance / params.speed_tiles_per_s + params.handling_s;
-    report.flight_energy_j_per_trip = distance * params.energy_per_tile_j;
+    let flight_time_s = distance / params.speed_tiles_per_s;
+    report.round_trip_flight_s = flight_time_s + params.handling_s;
+    report.flight_energy_j_per_trip =
+        distance * params.energy_per_tile_j + flight_time_s * ROBOT_AIRBORNE_DRAIN_W;
     let pad_power_w = roboports.charging_capacity_w / roboports.charging_pads.max(1.0);
     report.charge_time_s = if pad_power_w > 0.0 {
         report.flight_energy_j_per_trip / pad_power_w
@@ -495,18 +501,22 @@ mod tests {
         };
         let report = analyze_robot_network(300.0, 10.0, &params, &roboports, &demand);
         close(report.round_trip_flight_s, 80.0 / 10.2);
-        close(report.flight_energy_j_per_trip, 80.0 * 5_000.0);
-        close(report.charge_time_s, 400_000.0 / 500_000.0);
-        // 25 trips/s * 400 kJ = 10 MW charging demand, 1 MW per roboport against 2 MW cap,
-        // utilization 0.5 both in power and pads -> uncongested.
-        close(report.charging_demand_w, 10_000_000.0);
-        close(report.charging_demand_per_roboport_w, 1_000_000.0);
-        close(report.charging_utilization, 0.5);
+        let expected_energy = 80.0 * 5_000.0 + (80.0 / 10.2) * ROBOT_AIRBORNE_DRAIN_W;
+        close(report.flight_energy_j_per_trip, expected_energy);
+        close(report.charge_time_s, expected_energy / 500_000.0);
+        // 25 trips/s * flight energy, 1/10th per roboport against 2 MW cap.
+        close(report.charging_demand_w, 25.0 * expected_energy);
+        close(report.charging_demand_per_roboport_w, 2.5 * expected_energy);
+        close(
+            report.charging_utilization,
+            (25.0 * expected_energy) / (10.0 * 2_000_000.0),
+        );
         assert!(!report.charging_congested);
-        close(report.effective_charge_time_s, 0.8);
-        // Cycle: 7.8431 + 0.8 -> 0.4628 items/s per robot.
-        close(report.items_per_s_per_robot, 4.0 / (80.0 / 10.2 + 0.8));
-        close(report.required_robots, 100.0 * (80.0 / 10.2 + 0.8) / 4.0);
+        close(report.effective_charge_time_s, expected_energy / 500_000.0);
+        // Cycle: flight + charge.
+        let cycle = 80.0 / 10.2 + expected_energy / 500_000.0;
+        close(report.items_per_s_per_robot, 4.0 / cycle);
+        close(report.required_robots, 100.0 * cycle / 4.0);
         close(report.active_robots, 25.0 * 80.0 / 10.2);
         close(report.shortfall_items_per_s, 0.0);
     }
@@ -522,12 +532,16 @@ mod tests {
             empty_flight_tiles: 40.0,
         };
         let report = analyze_robot_network(300.0, 4.0, &params, &roboports, &demand);
-        close(report.charging_demand_per_roboport_w, 2_500_000.0);
+        let expected_energy = 80.0 * 5_000.0 + (80.0 / 10.2) * ROBOT_AIRBORNE_DRAIN_W;
+        let expected_util = (25.0 * expected_energy) / (4.0 * 2_000_000.0);
+        close(report.charging_demand_per_roboport_w, (25.0 * expected_energy) / 4.0);
         assert!(report.charging_congested);
-        close(report.charging_utilization, 1.25);
-        // Fluid model: each robot charges 1.25x slower at the saturated pads (0.8 * 1.25 = 1.0 s).
-        close(report.effective_charge_time_s, 1.0);
-        assert!(report.items_per_s_per_robot < 4.0 / (80.0 / 10.2 + 0.8));
+        close(report.charging_utilization, expected_util);
+        close(
+            report.effective_charge_time_s,
+            (expected_energy / 500_000.0) * expected_util,
+        );
+        assert!(report.items_per_s_per_robot < 4.0 / (80.0 / 10.2 + expected_energy / 500_000.0));
     }
 
     #[test]
@@ -536,7 +550,8 @@ mod tests {
         let roboports = RoboportParams::default();
         let demand = RobotDemand { items_per_s: 100.0, loaded_flight_tiles: 40.0, empty_flight_tiles: 40.0 };
         let report = analyze_robot_network(10.0, 10.0, &params, &roboports, &demand);
-        let capacity = 10.0 * 4.0 / (80.0 / 10.2 + 0.8);
+        let expected_energy = 80.0 * 5_000.0 + (80.0 / 10.2) * ROBOT_AIRBORNE_DRAIN_W;
+        let capacity = 10.0 * 4.0 / (80.0 / 10.2 + expected_energy / 500_000.0);
         close(report.fleet_capacity_items_per_s, capacity);
         close(report.shortfall_items_per_s, 100.0 - capacity);
     }

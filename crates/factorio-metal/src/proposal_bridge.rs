@@ -37,7 +37,7 @@ use factorio_layout::{Layout, ProtoTable, Role};
 use crate::layout_bridge::LayoutBridge;
 use crate::proposals::{
     fixed_to_f32, BaseBeaconSpec, BaseBuilder, BaseMachineSpec, BaseRecipe, BeaconLookup,
-    CompiledGpuBase, FIXED_SCALE, MAX_BEACONS, MAX_LINKS, MAX_MACHINES, MAX_RECIPES, NO_RECIPE,
+    CompiledGpuBase, FIXED_SCALE, MAX_BEACONS, MAX_LINKS, MAX_MACHINES, MAX_RECIPES,
     OIL_ADVANCED, OIL_BASIC, OIL_HEAVY_CRACKING, OIL_LAB, OIL_LIGHT_CRACKING, OIL_LUBRICANT,
     OIL_SOLID_HEAVY, OIL_SOLID_LIGHT, OIL_SOLID_PETROLEUM,
 };

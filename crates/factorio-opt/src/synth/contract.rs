@@ -3,7 +3,7 @@ use crate::router::{inserter_pickup_drop, inserter_throughput_ips};
 
 /// The harness services stationary eastbound 1-2 consists. Rails overlap wagon
 /// footprints by design; validate them independently of object collisions.
-pub(super) fn check_imports(layout: &Layout, protos: &ProtoTable) -> Result<(), String> {
+pub(super) fn check_imports(layout: &Layout, protos: &ProtoTable, recipes: &RecipeIndex) -> Result<(), String> {
     let mut rails = HashSet::new();
     let mut stops = Vec::new();
     let mut wagons = HashMap::new();
@@ -14,7 +14,16 @@ pub(super) fn check_imports(layout: &Layout, protos: &ProtoTable) -> Result<(), 
         if (!settings.cargo.is_empty() && name != "cargo-wagon")
             || (settings.robots > 0 && name != "roboport") || settings.robots > 350
             || (!settings.requests.is_empty() && !matches!(name, "requester-chest" | "buffer-chest"))
-            || settings.requests.iter().any(|(_, n)| *n == 0)
+            || settings.requests.iter().any(|(_, n)| *n < 2)
+            || (settings.bar == Some(0)
+                && matches!(
+                    name,
+                    "passive-provider-chest"
+                        | "active-provider-chest"
+                        | "requester-chest"
+                        | "buffer-chest"
+                        | "storage-chest"
+                ))
             || settings.filters.len() > 5 {
             return Err(format!("invalid_logistics:{id}"));
         }
@@ -35,7 +44,11 @@ pub(super) fn check_imports(layout: &Layout, protos: &ProtoTable) -> Result<(), 
                 }
                 let mut items = HashSet::new();
                 for (item, count) in &settings.cargo {
-                    if !EXTERNAL_SOLID_INPUTS.contains(&item.as_str()) || !(1..=100).contains(count) || !items.insert(item) {
+                    if !EXTERNAL_SOLID_INPUTS.contains(&item.as_str())
+                        || !(1..=100).contains(count)
+                        || *count < 16
+                        || !items.insert(item)
+                    {
                         return Err(format!("invalid_wagon_manifest:{item}"));
                     }
                     manifest.insert(item.as_str());
@@ -58,6 +71,48 @@ pub(super) fn check_imports(layout: &Layout, protos: &ProtoTable) -> Result<(), 
         }
     }
     if !wagons.is_empty() {return Err("unserviced_wagon".into());}
+    // A requester/buffer chest must request enough of each connected consumer
+    // recipe's ingredient to actually craft a cycle (and at least 2 items).
+    for id in layout.ids() {
+        let name = protos.get(layout.proto(id)).name.as_str();
+        if !matches!(name, "requester-chest" | "buffer-chest") {
+            continue;
+        }
+        let settings = layout.logistics(id);
+        if settings.requests.is_empty() {
+            continue;
+        }
+        for (item, count) in &settings.requests {
+            let mut required = if item.ends_with("science-pack") { 2u32 } else { 2u32 };
+            for arm in layout.ids() {
+                let aname = protos.get(layout.proto(arm)).name.as_str();
+                if !matches!(aname, "inserter" | "fast-inserter" | "long-handed-inserter" | "bulk-inserter") {
+                    continue;
+                }
+                let (ax, ay) = layout.pos(arm);
+                let (pick, drop) = inserter_pickup_drop(aname, ax, ay, layout.dir(arm));
+                if !layout.rect(protos, id).contains_tile(pick.0, pick.1) {
+                    continue;
+                }
+                let Some(machine) = layout.ids().find(|&mid| {
+                    layout.rect(protos, mid).contains_tile(drop.0, drop.1)
+                        && protos.get(layout.proto(mid)).role == Role::Machine
+                }) else {
+                    continue;
+                };
+                if let Some(rdef) = layout.recipe(machine).and_then(|rid| recipes.get(rid)) {
+                    for (ing, amount) in &rdef.ingredients {
+                        if ing == item {
+                            required = required.max(amount.ceil() as u32);
+                        }
+                    }
+                }
+            }
+            if *count < required {
+                return Err(format!("requester_count_too_small:{item}:{count}<{required}"));
+            }
+        }
+    }
     Ok(())
 }
 
