@@ -1,6 +1,5 @@
 //! Full-factory routing. Unlike a standalone routing puzzle, imports start in rolling stock.
 use super::*;
-use crate::synth::EXTERNAL_SOLID_INPUTS;
 use std::collections::{BTreeMap, BTreeSet};
 
 impl Board<'_> {
@@ -66,30 +65,122 @@ impl Board<'_> {
     }
 
     fn station(&mut self) {
-        // Rail centres are odd. An eastbound stop is two tiles south of its connected rail.
-        // Reserve the head for the external engine and two seven-tile wagon pitches behind it.
+        // Place a real Factorio 2.1 eastbound mainline + pull-off station siding
+        // (6 tiles south of mainline) so trains heading to downstream tiled copies
+        // bypass occupied stations at full speed without mainline blocking.
+        // Fall back to a direct signaled through-rail only if no 68x10 siding fits.
+        let mut siding_sites = Vec::new();
+        for y in (4..=self.h - 10).step_by(2) {
+            if !Rect::new(0, y, self.w, 2).tiles().all(|(tx, ty)| self.free(Pos(tx, ty))) {
+                continue;
+            }
+            for x in (2..=self.w - 66).step_by(2) {
+                siding_sites.push(Pos(x, y));
+            }
+        }
+        siding_sites.sort_by_key(|s| s.sq(Pos(self.w / 2 - 33, self.h / 2)));
+        if let Some(Pos(sx_split, y_main)) = siding_sites.into_iter().find(|s| {
+            Rect::new(s.0 - 1, s.1, 68, 10)
+                .tiles()
+                .all(|(tx, ty)| tx >= 0 && tx < self.w && ty >= 0 && ty < self.h && self.free(Pos(tx, ty)))
+        }) {
+            let y_side = y_main + 6;
+            for rx in (0..self.w).step_by(2) {
+                self.add("straight-rail", Pos(rx, y_main), 4, 0);
+            }
+            self.add("curved-rail-a", Pos(sx_split + 1, y_main), 6, 0);
+            self.add("half-diagonal-rail", Pos(sx_split + 8, y_main + 2), 6, 0);
+            self.add("half-diagonal-rail", Pos(sx_split + 12, y_main + 4), 6, 0);
+            self.add("curved-rail-a", Pos(sx_split + 15, y_side), 14, 0);
+            for rx in (sx_split + 20..=sx_split + 44).step_by(2) {
+                self.add("straight-rail", Pos(rx, y_side), 4, 0);
+            }
+            self.add("curved-rail-a", Pos(sx_split + 45, y_side), 4, 0);
+            self.add("half-diagonal-rail", Pos(sx_split + 52, y_main + 4), 4, 0);
+            self.add("half-diagonal-rail", Pos(sx_split + 56, y_main + 2), 4, 0);
+            self.add("curved-rail-a", Pos(sx_split + 59, y_main), 12, 0);
+
+            let x = sx_split + 20;
+            let stop = self.add("train-stop", Pos(x + 22, y_side + 2), 4, 0);
+            self.layout.logistics_mut(stop).station = Some("Nauvis imports".into());
+
+            self.add("rail-chain-signal", Pos(sx_split - 1, y_main + 2), 12, 0);
+            self.add("rail-signal", Pos(sx_split + 20, y_main + 2), 12, 0);
+            self.add("rail-chain-signal", Pos(sx_split + 44, y_main + 2), 12, 0);
+            self.add("rail-signal", Pos(sx_split + 65, y_main + 2), 12, 0);
+            self.add("rail-signal", Pos(x + 1, y_side + 2), 12, 0);
+            self.add("rail-chain-signal", Pos(x + 24, y_side + 2), 12, 0);
+
+            for (dx, items, arms) in [
+                (10, &["iron-plate", "copper-plate", "steel-plate"][..], &["iron-plate", "iron-plate", "copper-plate", "copper-plate", "steel-plate"][..]),
+                (3, &["coal", "stone", "space-science-pack"][..], &["coal", "stone", "space-science-pack"][..]),
+            ] {
+                let spec = EntitySpec::new(self.protos.id("cargo-wagon").unwrap(), x + dx, y_side, 4);
+                let wagon = self.layout.insert(self.protos, spec).unwrap();
+                for &item in items {
+                    let weight = match item {
+                        "copper-plate" => 100,
+                        "iron-plate" => 70,
+                        "steel-plate" => 20,
+                        _ => 100,
+                    };
+                    self.layout.logistics_mut(wagon).cargo.push((item.to_owned(), weight));
+                }
+                for (i, &item) in arms.iter().enumerate() {
+                    let px = x + dx + i as i32;
+                    let arm = self.add(BULK, Pos(px, y_side - 1), 8, 0);
+                    self.layout.logistics_mut(arm).filters.push(item.to_owned());
+                    self.add(PROV_CHEST, Pos(px, y_side - 2), 0, 0);
+                }
+            }
+            return;
+        }
+
+        // Compact fallback: direct signaled edge-to-edge through-rail.
         let mut sites = Vec::new();
-        for y in (4..self.h - 2).step_by(2) {
-            for x in (0..=self.w - 24).step_by(2) {
+        for y in (4..self.h - 4).step_by(2) {
+            if !Rect::new(0, y, self.w, 2).tiles().all(|(tx, ty)| self.free(Pos(tx, ty))) {
+                continue;
+            }
+            for x in (0..=self.w - 26).step_by(2) {
                 sites.push(Pos(x, y));
             }
         }
         sites.sort_by_key(|s| s.sq(Pos(self.w / 2 - 12, self.h / 2)));
-        let Some(Pos(x,y)) = sites.into_iter().find(|s| Rect::new(s.0,s.1-2,24,6).tiles().all(|(x,y)|self.free(Pos(x,y)))) else {return};
-        for dx in (0..24).step_by(2) {
-            self.add("straight-rail", Pos(x+dx,y), 4, 0);
+        let Some(Pos(x, y)) = sites.into_iter().find(|s| {
+            Rect::new(s.0, s.1 - 2, 24, 6).tiles().all(|(tx, ty)| self.free(Pos(tx, ty)))
+                && self.free(Pos(s.0 + 1, s.1 + 2))
+                && self.free(Pos(s.0 + 24, s.1 + 2))
+        }) else {
+            return;
+        };
+        for rx in (0..self.w).step_by(2) {
+            self.add("straight-rail", Pos(rx, y), 4, 0);
         }
-        let stop = self.add("train-stop",Pos(x+22,y+2),4,0);
+        let stop = self.add("train-stop", Pos(x + 22, y + 2), 4, 0);
         self.layout.logistics_mut(stop).station = Some("Nauvis imports".into());
-        for (dx, items) in [10,3].into_iter().zip(EXTERNAL_SOLID_INPUTS.chunks(3)) {
-            let spec = EntitySpec::new(self.protos.id("cargo-wagon").unwrap(), x+dx,y,4);
-            let wagon = self.layout.insert(self.protos,spec).unwrap();
-            for (i, &item) in items.iter().enumerate() {
-                self.layout.logistics_mut(wagon).cargo.push((item.to_owned(),100));
-                let px = x + dx + 1 + i as i32;
-                let arm = self.add(BULK,Pos(px,y-1),8,0);
+        self.add("rail-signal", Pos(x + 1, y + 2), 12, 0);
+        self.add("rail-signal", Pos(x + 24, y + 2), 12, 0);
+        for (dx, items, arms) in [
+            (10, &["iron-plate", "copper-plate", "steel-plate"][..], &["iron-plate", "iron-plate", "copper-plate", "copper-plate", "steel-plate"][..]),
+            (3, &["coal", "stone", "space-science-pack"][..], &["coal", "stone", "space-science-pack"][..]),
+        ] {
+            let spec = EntitySpec::new(self.protos.id("cargo-wagon").unwrap(), x + dx, y, 4);
+            let wagon = self.layout.insert(self.protos, spec).unwrap();
+            for &item in items {
+                let weight = match item {
+                    "copper-plate" => 100,
+                    "iron-plate" => 70,
+                    "steel-plate" => 20,
+                    _ => 100,
+                };
+                self.layout.logistics_mut(wagon).cargo.push((item.to_owned(), weight));
+            }
+            for (i, &item) in arms.iter().enumerate() {
+                let px = x + dx + i as i32;
+                let arm = self.add(BULK, Pos(px, y - 1), 8, 0);
                 self.layout.logistics_mut(arm).filters.push(item.to_owned());
-                self.add(PROV_CHEST,Pos(px,y-2),0,0);
+                self.add(PROV_CHEST, Pos(px, y - 2), 0, 0);
             }
         }
     }

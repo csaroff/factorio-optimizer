@@ -866,21 +866,23 @@ MOCK_EXTRA_OUTPUT = info
 
 
 # ---------------------------------------------------------------------------
-# 3. Continuous wagon replenishment (both phases + benchmark save) & real 1-2 rail plan
+# 3. Real edge-to-edge through-rail 1-2 train loop & dead-end fail-closed check
 # ---------------------------------------------------------------------------
 
 
-def _make_train_1_2_bp() -> dict[str, Any]:
+def _make_train_1_2_bp(through_rail: bool = True) -> dict[str, Any]:
     entities: list[dict[str, Any]] = [
-        {"entity_number": 1, "name": "substation", "position": {"x": 12, "y": 8}},
+        {"entity_number": 1, "name": "substation", "position": {"x": 12, "y": 10}},
     ]
     eid = 2
-    for rx in range(2, 25, 2):
+    # Odd centers: rails at y=3, stop at (23, 5) (stop.y - 2 = rail.y).
+    rail_xs = range(1, 26, 2) if through_rail else range(3, 24, 2)
+    for rx in rail_xs:
         entities.append(
             {
                 "entity_number": eid,
                 "name": "straight-rail",
-                "position": {"x": rx, "y": 2},
+                "position": {"x": rx, "y": 3},
                 "direction": 4,
             }
         )
@@ -902,7 +904,7 @@ def _make_train_1_2_bp() -> dict[str, Any]:
             {
                 "entity_number": eid,
                 "name": "cargo-wagon",
-                "position": {"x": wx, "y": 2},
+                "position": {"x": wx, "y": 3},
                 "direction": 4,
                 "items": [
                     {
@@ -917,8 +919,8 @@ def _make_train_1_2_bp() -> dict[str, Any]:
     return {"blueprint": {"entities": entities}}
 
 
-def test_train_1_2_rail_plan_and_continuous_replenishment_including_benchmark():
-    bp = _make_train_1_2_bp()
+def test_train_1_2_through_rail_builds_external_loop_and_automatic_trains():
+    bp = _make_train_1_2_bp(through_rail=True)
     out = run_control_lua(
         {
             "mode": "measure",
@@ -935,55 +937,83 @@ def test_train_1_2_rail_plan_and_continuous_replenishment_including_benchmark():
         },
         ticks=65,
         extra_lua_after="""
-if MOCK_HANDLERS.on_load then MOCK_HANDLERS.on_load() end
-local wagons = {}
-local locos = {}
-local ext_stops = 0
+local valid_wagons = 0
+local valid_locos = 0
+local ext_depots = 0
+local curved = 0
+local w1_iron = 0
+local w1_coal = 0
+local w2_coal = 0
+local w2_iron = 0
 for _, e in ipairs(MOCK_ALL_ENTITIES()) do
-  if e.name == "cargo-wagon" then wagons[#wagons + 1] = e end
-  if e.name == "locomotive" then locos[#locos + 1] = e end
-  if e.name == "train-stop" and e.position.x < 0 then ext_stops = ext_stops + 1 end
-end
-for _, w in ipairs(wagons) do
-  local inv = w.get_inventory(defines.inventory.cargo_wagon)
-  if w.position.x == 13 then inv.remove({ name = "iron-plate", count = 80 }) end
-  if w.position.x == 6 then inv.remove({ name = "coal", count = 80 }) end
-end
-for t = 66, 95 do
-  game.tick = t
-  if MOCK_HANDLERS.on_tick then MOCK_HANDLERS.on_tick({ tick = t }) end
-end
-local w_info = {}
-for _, w in ipairs(wagons) do
-  local inv = w.get_inventory(defines.inventory.cargo_wagon)
-  w_info[tostring(w.position.x)] = {
-    iron = inv.get_item_count("iron-plate"),
-    coal = inv.get_item_count("coal"),
-    stone = inv.get_item_count("stone"),
-  }
+  if e.valid then
+    if e.name == "cargo-wagon" then
+      valid_wagons = valid_wagons + 1
+      local inv = e.get_inventory(defines.inventory.cargo_wagon)
+      if e.position.x == 13 then
+        w1_iron = inv.get_item_count("iron-plate")
+        w1_coal = inv.get_item_count("coal")
+      elseif e.position.x == 6 then
+        w2_coal = inv.get_item_count("coal")
+        w2_iron = inv.get_item_count("iron-plate")
+      end
+    elseif e.name == "locomotive" then
+      valid_locos = valid_locos + 1
+    elseif e.name == "train-stop" and e.position.x < 0 then
+      ext_depots = ext_depots + 1
+    elseif e.name == "curved-rail-a" or e.name == "curved-rail-b" then
+      curved = curved + 1
+    end
+  end
 end
 MOCK_EXTRA_OUTPUT = {
-  wagon_count = #wagons,
-  loco_count = #locos,
-  loco_x = locos[1] and locos[1].position.x or nil,
-  loco_y = locos[1] and locos[1].position.y or nil,
-  ext_stops = ext_stops,
-  wagons = w_info,
-  has_bench_tick = MOCK_HANDLERS.on_tick ~= nil,
+  valid_wagons = valid_wagons,
+  valid_locos = valid_locos,
+  ext_depots = ext_depots,
+  curved = curved,
+  w1_iron = w1_iron,
+  w1_coal = w1_coal,
+  w2_coal = w2_coal,
+  w2_iron = w2_iron,
+  lua_refill_wagons = #(storage.fopt_supply_wagons or {}),
 }
 """,
     )
+    res = out["result"]
+    assert res["ok"] is True, res["setup"]["errors"]
     info = out["extra"]
-    assert info["ext_stops"] == 0
-    assert info["wagon_count"] == 2
-    assert info["loco_count"] == 1
-    assert info["loco_x"] == 20
-    assert info["loco_y"] == 2
-    assert info["has_bench_tick"] is True
-    assert info["wagons"]["13"]["iron"] >= 100
-    assert info["wagons"]["13"]["coal"] == 0
-    assert info["wagons"]["6"]["coal"] >= 100
-    assert info["wagons"]["6"]["iron"] == 0
+    assert info["ext_depots"] == 1
+    assert info["curved"] == 16  # 4 corners x 4 curved pieces in Factorio 2.1
+    assert info["valid_locos"] == 3  # 1 at stop + 1 pre-staged + 1 at depot
+    assert info["valid_wagons"] == 6  # 3 automatic 1-2 trains x 2 wagons
+    assert info["lua_refill_wagons"] == 0  # real trains replace Lua wagon refilling
+    assert info["w1_iron"] >= 100
+    assert info["w1_coal"] == 0
+    assert info["w2_coal"] >= 100
+    assert info["w2_iron"] == 0
+
+
+def test_dead_end_eastbound_train_stop_fails_closed():
+    bp = _make_train_1_2_bp(through_rail=False)
+    out = run_control_lua(
+        {
+            "mode": "measure",
+            "blueprint": bp,
+            "config": {
+                "grid": [1, 1],
+                "stamp_width": 26,
+                "stamp_height": 14,
+                "warmup_ticks": 10,
+                "measure_ticks": 10,
+            },
+            "result_filename": "res.json",
+        },
+        ticks=25,
+    )
+    res = out["result"]
+    assert res["ok"] is False
+    assert any("eastbound_train_stop_missing_through_rail" in e for e in res["setup"]["errors"])
+    assert res["setup"]["external_train"]["automatic_trains_spawned"] == 0
 
 
 # ---------------------------------------------------------------------------

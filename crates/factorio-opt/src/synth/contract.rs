@@ -1,10 +1,13 @@
 use super::*;
 use crate::router::{inserter_pickup_drop, inserter_throughput_ips};
 
-/// The harness services stationary eastbound 1-2 consists. Rails overlap wagon
+/// The harness runs real automatic eastbound 1-2 trains along edge-to-edge
+/// through-rails connecting adjacent 2x2 tiled stamps. Rails overlap wagon
 /// footprints by design; validate them independently of object collisions.
 pub(super) fn check_imports(layout: &Layout, protos: &ProtoTable, recipes: &RecipeIndex) -> Result<(), String> {
     let mut rails = HashSet::new();
+    let mut curved_rails = Vec::new();
+    let mut signals = Vec::new();
     let mut stops = Vec::new();
     let mut wagons = HashMap::new();
     let mut manifest = HashSet::new();
@@ -31,6 +34,12 @@ pub(super) fn check_imports(layout: &Layout, protos: &ProtoTable, recipes: &Reci
         match name {
             "straight-rail" if layout.dir(id) == 4 => {
                 if !rails.insert(pos) {return Err("duplicate_rail".into());}
+            }
+            "curved-rail-a" | "curved-rail-b" | "half-diagonal-rail" => {
+                curved_rails.push((name, pos.0, pos.1, layout.dir(id)));
+            }
+            "rail-signal" | "rail-chain-signal" => {
+                signals.push((pos.0, pos.1, layout.dir(id)));
             }
             "train-stop" => {
                 if layout.dir(id) != 4 || settings.station.as_deref().unwrap_or_default().is_empty() {
@@ -60,12 +69,60 @@ pub(super) fn check_imports(layout: &Layout, protos: &ProtoTable, recipes: &Reci
     if stops.is_empty() || manifest.len() != EXTERNAL_SOLID_INPUTS.len() {
         return Err("missing_train_imports".into());
     }
-    for (x,y) in stops {
-        if (0..=22).step_by(2).any(|offset| !rails.contains(&(x-offset, y-2))) {
+    if layout.width % 2 != 0 {
+        return Err("odd_width_for_through_rail".into());
+    }
+    let has_full_through_row = |row_y: i32| -> bool {
+        (0..layout.width).step_by(2).all(|rx| rails.contains(&(rx, row_y)))
+    };
+    for (x, y) in stops {
+        let ry = y - 2;
+        if x < 22 || x > layout.width - 4 {
+            return Err("train_stop_too_close_to_stamp_edge".into());
+        }
+        // Every station must have straight-rail underneath the parked 1-2 consist.
+        if (0..=22).step_by(2).any(|offset| !rails.contains(&(x - offset, ry))) {
             return Err("incomplete_train_track".into());
         }
-        for dx in [12,19] {
-            if wagons.remove(&(x-dx, y-2)).is_none() {
+        // Real trains must be able to enter from the west edge and depart out
+        // the east edge across every 2x2 tiled copy: either directly on `ry`, or
+        // via a curved pull-off siding branching off an unbroken edge-to-edge
+        // mainline at `ry - 6` (or `ry + 6`).
+        let direct_through = has_full_through_row(ry);
+        let siding_through = !direct_through
+            && [ry - 6, ry + 6].into_iter().any(|main_y| {
+                has_full_through_row(main_y)
+                    && curved_rails.iter().any(|&(n, cx, cy, _)| {
+                        n == "curved-rail-a" && cy == main_y && cx < x - 20
+                    })
+                    && curved_rails.iter().any(|&(n, cx, cy, _)| {
+                        n == "curved-rail-a" && cy == main_y && cx > x
+                    })
+            });
+        if !direct_through && !siding_through {
+            return Err("incomplete_through_rail".into());
+        }
+        // Right-hand side of an eastbound track is south (y = ry + 2 = stop y)
+        // with signal facing WEST (dir = 12) toward approaching eastbound trains.
+        let has_rear_sig = signals
+            .iter()
+            .any(|&(sx, sy, sdir)| sy == y && sdir == 12 && sx <= x - 21);
+        let has_exit_sig = signals
+            .iter()
+            .any(|&(sx, sy, sdir)| sy == y && sdir == 12 && sx >= x + 2);
+        if !has_rear_sig || !has_exit_sig {
+            return Err("missing_through_rail_signals".into());
+        }
+        // Reject reverse-facing signals on the north side of the eastbound track
+        // that would turn a one-way through-line into a deadlocked two-way block.
+        if signals
+            .iter()
+            .any(|&(_, sy, sdir)| sy == ry - 1 && sdir == 4)
+        {
+            return Err("reverse_rail_signal_on_eastbound_track".into());
+        }
+        for dx in [12, 19] {
+            if wagons.remove(&(x - dx, ry)).is_none() {
                 return Err("missing_station_wagon".into());
             }
         }

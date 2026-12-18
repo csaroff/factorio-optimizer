@@ -157,7 +157,16 @@ pub fn proto_table_from_catalog(catalog: &Catalog) -> ProtoTable {
                 proto.grid = 2;
                 proto.allows_diagonal = true;
             }
-            "curved-rail-a" | "curved-rail-b" | "half-diagonal-rail" => {
+            "curved-rail-a" | "curved-rail-b" => {
+                // Factorio 2.0+ curved rail centers sit on mixed (even, odd) / (odd, even)
+                // coordinates depending on orientation; keep rail layer collision without
+                // forcing even top-left coordinates.
+                proto.layer = Layer::Rail;
+                proto.grid = 1;
+                proto.allows_diagonal = true;
+                proto.approx_footprint = true;
+            }
+            "half-diagonal-rail" => {
                 proto.layer = Layer::Rail;
                 proto.grid = 2;
                 proto.allows_diagonal = true;

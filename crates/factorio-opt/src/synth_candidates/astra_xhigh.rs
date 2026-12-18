@@ -19,6 +19,7 @@ pub struct Candidate;
 mod tests {
     use super::*;
     #[test]
+    #[ignore = "archived stationary-dock v2 candidate; superseded by through-rail contract (see bakeoff-b-v2-track1-stationary)"]
     fn a_cold_start_finds_a_stampable_tradeoff() {
         let catalog = factorio_data::Catalog::load(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/catalog.json"),

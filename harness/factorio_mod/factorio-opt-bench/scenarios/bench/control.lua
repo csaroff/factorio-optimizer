@@ -736,7 +736,21 @@ local function establish_external_power(surface, force, grid_w, grid_h, stamped,
   local top_y = -margin
   local bottom_y = grid_h + margin
 
-  local eii_pos = { x = left_x - 30.0, y = top_y }
+  -- Collect horizontal through-rail rows so perimeter poles step over tracks.
+  local rail_ys = {}
+  local rail_y_seen = {}
+  for _, rec in ipairs(stamped) do
+    local e = rec.entity
+    if e.valid and e.name == "straight-rail" and (e.direction == 4 or e.direction == 12) then
+      local ry = math.floor(e.position.y + 0.5)
+      if not rail_y_seen[ry] then
+        rail_y_seen[ry] = true
+        rail_ys[#rail_ys + 1] = ry
+      end
+    end
+  end
+
+  local eii_pos = { x = left_x - 30.0, y = top_y - 24.0 }
   local eii = surface.create_entity{
     name = "electric-energy-interface",
     position = eii_pos,
@@ -753,17 +767,28 @@ local function establish_external_power(surface, force, grid_w, grid_h, stamped,
 
   local poles_created = 0
   local function make_big_pole(x, y)
-    local p = surface.create_entity{ name = "big-electric-pole", position = { x = x, y = y }, force = force }
+    local py = y
+    if math.abs(x - left_x) < 1.0 or math.abs(x - right_x) < 1.0 then
+      for _, ry in ipairs(rail_ys) do
+        if math.abs(py - ry) < 2.6 then
+          py = ry + 4.0
+          break
+        end
+      end
+    end
+    local p = surface.create_entity{ name = "big-electric-pole", position = { x = x, y = py }, force = force }
     if p then
       poles_created = poles_created + 1
     else
-      add_error(setup_errors, string.format("failed to create external big-electric-pole at (%.1f,%.1f)", x, y))
+      add_error(setup_errors, string.format("failed to create external big-electric-pole at (%.1f,%.1f)", x, py))
     end
     return p
   end
 
-  -- Feeder from EII at (left_x - 30, top_y) to corner (left_x, top_y)
-  local feeder_pole = make_big_pole(left_x - 28.0, top_y)
+  -- Feeder from EII at (left_x - 30, top_y - 24) to corner (left_x, top_y).
+  -- Big electric pole supply radius is 2 tiles, so feeder_pole must sit within 2 tiles of EII.
+  local feeder_pole = make_big_pole(left_x - 28.0, top_y - 24.0)
+  local feeder_mid = make_big_pole(left_x - 14.0, top_y - 12.0)
 
   -- Build perimeter ring of big electric poles spaced <= 24 tiles (reach = 32)
   local step = 24.0
@@ -785,10 +810,15 @@ local function establish_external_power(surface, force, grid_w, grid_h, stamped,
   add_segment(right_x, bottom_y, left_x, bottom_y, false, true)
   add_segment(left_x, bottom_y, left_x, top_y, false, false)
 
-  -- Wire feeder to ring[1] and wire ring sequentially with legal reach check
-  if feeder_pole and ring[1] then
-    if not connect_legal(feeder_pole, ring[1]) then
-      add_error(setup_errors, "failed to legally wire external EII feeder pole to perimeter bus")
+  -- Wire feeder -> feeder_mid -> ring[1] and wire ring sequentially with legal reach check
+  if feeder_pole and feeder_mid then
+    if not connect_legal(feeder_pole, feeder_mid) then
+      add_error(setup_errors, "failed to legally wire external EII feeder pole to mid pole")
+    end
+  end
+  if feeder_mid and ring[1] then
+    if not connect_legal(feeder_mid, ring[1]) then
+      add_error(setup_errors, "failed to legally wire external EII mid pole to perimeter bus")
     end
   end
   for i = 2, #ring do
@@ -955,106 +985,453 @@ local function replenish_all_wagons(supply_wagons)
   return total
 end
 
+-- Factorio 2.1.25 exact 14-tile-radius clockwise 90-degree rail curves.
+local function place_turn_E_to_S(s, f, x, y)
+  s.create_entity{ name = "curved-rail-a", position = { x = x + 3, y = y }, direction = 6, force = f }
+  s.create_entity{ name = "curved-rail-b", position = { x = x + 8, y = y + 2 }, direction = 6, force = f }
+  s.create_entity{ name = "curved-rail-b", position = { x = x + 12, y = y + 6 }, direction = 0, force = f }
+  s.create_entity{ name = "curved-rail-a", position = { x = x + 14, y = y + 11 }, direction = 0, force = f }
+  return x + 14, y + 14
+end
+
+local function place_turn_S_to_W(s, f, x, y)
+  s.create_entity{ name = "curved-rail-a", position = { x = x, y = y + 3 }, direction = 10, force = f }
+  s.create_entity{ name = "curved-rail-b", position = { x = x - 2, y = y + 8 }, direction = 10, force = f }
+  s.create_entity{ name = "curved-rail-b", position = { x = x - 6, y = y + 12 }, direction = 4, force = f }
+  s.create_entity{ name = "curved-rail-a", position = { x = x - 11, y = y + 14 }, direction = 4, force = f }
+  return x - 14, y + 14
+end
+
+local function place_turn_W_to_N(s, f, x, y)
+  s.create_entity{ name = "curved-rail-a", position = { x = x - 3, y = y }, direction = 14, force = f }
+  s.create_entity{ name = "curved-rail-b", position = { x = x - 8, y = y - 2 }, direction = 14, force = f }
+  s.create_entity{ name = "curved-rail-b", position = { x = x - 12, y = y - 6 }, direction = 8, force = f }
+  s.create_entity{ name = "curved-rail-a", position = { x = x - 14, y = y - 11 }, direction = 8, force = f }
+  return x - 14, y - 14
+end
+
+local function place_turn_N_to_E(s, f, x, y)
+  s.create_entity{ name = "curved-rail-a", position = { x = x, y = y - 3 }, direction = 2, force = f }
+  s.create_entity{ name = "curved-rail-b", position = { x = x + 2, y = y - 8 }, direction = 2, force = f }
+  s.create_entity{ name = "curved-rail-b", position = { x = x + 6, y = y - 12 }, direction = 12, force = f }
+  s.create_entity{ name = "curved-rail-a", position = { x = x + 11, y = y - 14 }, direction = 12, force = f }
+  return x + 14, y - 14
+end
+
+local function allocate_wagon_slots(manifest, total_slots)
+  total_slots = total_slots or 40
+  if not manifest or #manifest == 0 then return {} end
+  local sum_w = 0
+  for _, m in ipairs(manifest) do sum_w = sum_w + math.max(1, m.weight or 1) end
+  local out = {}
+  local used = 0
+  for i, m in ipairs(manifest) do
+    local w = math.max(1, m.weight or 1)
+    local slots = math.max(1, math.floor(total_slots * w / sum_w))
+    out[i] = { name = m.name, slots = slots, weight = w }
+    used = used + slots
+  end
+  -- Trim or top up to exact total_slots
+  while used > total_slots do
+    local best = 1
+    for i = 2, #out do if out[i].slots > out[best].slots then best = i end end
+    if out[best].slots <= 1 then break end
+    out[best].slots = out[best].slots - 1
+    used = used - 1
+  end
+  local idx = 1
+  while used < total_slots do
+    out[idx].slots = out[idx].slots + 1
+    used = used + 1
+    idx = (idx % #out) + 1
+  end
+  return out
+end
+
+local function configure_wagon_slots(wagon, alloc)
+  local inv = wagon and wagon.get_inventory and wagon.get_inventory(defines.inventory.cargo_wagon)
+  if not inv then return 0 end
+  local slot = 1
+  local inserted = 0
+  for _, a in ipairs(alloc) do
+    local proto = prototypes and prototypes.item and prototypes.item[a.name]
+    local stack = (proto and proto.stack_size) or 100
+    for _ = 1, a.slots do
+      if slot > 40 then break end
+      pcall(function() inv.set_filter(slot, a.name) end)
+      slot = slot + 1
+    end
+    inserted = inserted + insert_into_inventory(inv, a.name, a.slots * stack)
+  end
+  return inserted
+end
+
+local function place_depot_loaders(surface, force, wagon_cx, ry, alloc)
+  if not alloc or #alloc == 0 then return end
+  -- Assign up to 12 bulk inserters (6 north + 6 south) across this wagon's items.
+  local loader_positions = {}
+  for dx = -2, 2 do
+    loader_positions[#loader_positions + 1] = { x = wagon_cx + dx + 0.5, iy = ry - 1.5, cy = ry - 2.5, dir = 0 }
+    loader_positions[#loader_positions + 1] = { x = wagon_cx + dx + 0.5, iy = ry + 1.5, cy = ry + 2.5, dir = 8 }
+  end
+  for i, pos in ipairs(loader_positions) do
+    local item_name = alloc[((i - 1) % #alloc) + 1].name
+    local ch = surface.create_entity{ name = "infinity-chest", position = { x = pos.x, y = pos.cy }, force = force }
+    if ch then
+      pcall(function()
+        ch.set_infinity_container_filter(1, { name = item_name, count = 500, mode = "at-least" })
+      end)
+    end
+    surface.create_entity{ name = "bulk-inserter", position = { x = pos.x, y = pos.iy }, direction = pos.dir, force = force }
+  end
+end
+
 local function setup_train_supply(surface, force, grid_w, grid_h, stamped, setup_errors)
-  local stops = {}
+  local east_stops = {}
   local wagon_recs = {}
   local existing_locos = {}
-  local rails = {}
+  local east_rail_set = {}
 
   for _, rec in ipairs(stamped) do
     if rec.entity.valid then
       local n = rec.entity.name
-      if n == "train-stop" then
-        stops[#stops + 1] = rec
+      if n == "train-stop" and (rec.entity.direction or 0) == 4 then
+        east_stops[#east_stops + 1] = rec
       elseif n == "cargo-wagon" then
         wagon_recs[#wagon_recs + 1] = rec
       elseif n == "locomotive" then
         existing_locos[#existing_locos + 1] = rec.entity
-      elseif n == "straight-rail" then
-        rails[#rails + 1] = rec.entity
+      elseif n == "straight-rail" and (rec.entity.direction == 4 or rec.entity.direction == 12) then
+        local rx = math.floor(rec.entity.position.x + 0.5)
+        local ry = math.floor(rec.entity.position.y + 0.5)
+        east_rail_set[rx .. ":" .. ry] = true
       end
     end
   end
 
-  if #stops == 0 and #wagon_recs == 0 then
-    return { stops = 0, blueprint_cargo_wagons = 0, locomotives_spawned = 0, supply_wagons = {} }
+  if #east_stops == 0 and #wagon_recs == 0 then
+    return {
+      stops = 0,
+      through_rail_rows = 0,
+      automatic_trains_spawned = 0,
+      blueprint_cargo_wagons = 0,
+      locomotives_spawned = 0,
+      supply_wagons = {},
+    }
   end
 
-  local function has_entity_near(list, x, y, tol)
-    tol = tol or 1.0
-    for _, e in ipairs(list) do
-      if e.valid and math.abs(e.position.x - x) <= tol and math.abs(e.position.y - y) <= tol then
-        return true
+  -- Group eastbound stops by their mainline through-rail row (either the stop's
+  -- own rail row ry_stop = stop.y - 2, or an adjacent mainline at ry_stop - 6 / + 6
+  -- feeding a pull-off station siding).
+  local function is_full_row(row_y)
+    for rx = 1, grid_w - 1, 2 do
+      if not east_rail_set[rx .. ":" .. row_y] then
+        return false
       end
     end
-    return false
+    return true
   end
 
-  -- Standard 1-2 eastbound rail plan: stop center (X,Y) odd integers,
-  -- rails at (even, Y-3), locomotive head space at (X-3, Y-3),
-  -- two cargo wagons at (X-10, Y-3) and (X-17, Y-3).
-  local locomotives_spawned = 0
-  for _, rec in ipairs(stops) do
+  local rows_map = {}
+  local row_ys = {}
+  local handled_wagons = {}
+  for _, rec in ipairs(east_stops) do
     local stop = rec.entity
-    if stop.backer_name == nil or stop.backer_name == "" then
-      pcall(function() stop.backer_name = "fopt-bench-input" end)
+    local ry_stop = math.floor(stop.position.y - 2.0 + 0.5)
+    local ry_main = nil
+    if is_full_row(ry_stop) then
+      ry_main = ry_stop
+    elseif is_full_row(ry_stop - 6) then
+      ry_main = ry_stop - 6
+    elseif is_full_row(ry_stop + 6) then
+      ry_main = ry_stop + 6
     end
-    local sdir = stop.direction or defines.direction.east
-    if sdir == defines.direction.east then
-      local hx = stop.position.x - 3.0
-      local hy = stop.position.y - 3.0
-      if not has_entity_near(existing_locos, hx, hy, 1.5) and has_entity_near(rails, hx, hy, 2.0) then
-        local ok_l, loco = pcall(function()
-          return surface.create_entity{
-            name = "locomotive",
-            position = { x = hx, y = hy },
-            direction = defines.direction.east,
-            force = force,
-          }
-        end)
-        if ok_l and loco and loco.valid then
-          locomotives_spawned = locomotives_spawned + 1
-          existing_locos[#existing_locos + 1] = loco
-        else
-          add_error(setup_errors, string.format(
-            "failed to spawn 1-2 locomotive at (%.1f,%.1f) for stop at (%.1f,%.1f)",
-            hx, hy, stop.position.x, stop.position.y
-          ))
+    if not ry_main then
+      add_error(setup_errors, string.format(
+        "eastbound_train_stop_missing_through_rail at (%.1f,%.1f) row=%d",
+        stop.position.x, stop.position.y, ry_stop
+      ))
+      -- Mark nearby eastbound wagons as handled so we never silently refill dead-end stubs.
+      for _, wrec in ipairs(wagon_recs) do
+        if wrec.entity.valid and math.abs(wrec.entity.position.y - ry_stop) <= 1.5 then
+          handled_wagons[wrec] = true
+        end
+      end
+    else
+      if not rows_map[ry_main] then
+        rows_map[ry_main] = {}
+        row_ys[#row_ys + 1] = ry_main
+      end
+      rows_map[ry_main][#rows_map[ry_main] + 1] = { rec = rec, ry_stop = ry_stop }
+    end
+  end
+  table.sort(row_ys)
+
+  local trains_spawned = 0
+  local stocked_total = 0
+  local row_station_names = {}
+
+  for idx, ry in ipairs(row_ys) do
+    local row_idx = idx - 1
+    local stops_on_row = rows_map[ry]
+    table.sort(stops_on_row, function(a, b) return a.rec.entity.position.x < b.rec.entity.position.x end)
+
+    local in_name = "fopt-in-r" .. tostring(row_idx)
+    local depot_name = "fopt-depot-r" .. tostring(row_idx)
+    row_station_names[in_name] = true
+    row_station_names[depot_name] = true
+
+    -- Extract cargo manifests for Wagon 1 (stop.x - 10) and Wagon 2 (stop.x - 17)
+    -- from the stamped blueprint placeholder wagons, then remove placeholders.
+    local w1_manifest_map = {}
+    local w2_manifest_map = {}
+    for _, entry in ipairs(stops_on_row) do
+      local stop = entry.rec.entity
+      local ry_stop = entry.ry_stop
+      pcall(function() stop.backer_name = in_name end)
+      pcall(function() stop.trains_limit = 1 end)
+      for _, wrec in ipairs(wagon_recs) do
+        if wrec.entity.valid and math.abs(wrec.entity.position.y - ry_stop) <= 1.5 then
+          local dx = stop.position.x - wrec.entity.position.x
+          if math.abs(dx - 10.0) <= 2.0 then
+            handled_wagons[wrec] = true
+            for _, item_name in ipairs(TRAIN_INPUTS) do
+              local cnt = wrec.preloaded_items and wrec.preloaded_items[item_name]
+              if cnt and cnt > 0 then
+                w1_manifest_map[item_name] = math.max(w1_manifest_map[item_name] or 0, cnt)
+              end
+            end
+          elseif math.abs(dx - 17.0) <= 2.0 then
+            handled_wagons[wrec] = true
+            for _, item_name in ipairs(TRAIN_INPUTS) do
+              local cnt = wrec.preloaded_items and wrec.preloaded_items[item_name]
+              if cnt and cnt > 0 then
+                w2_manifest_map[item_name] = math.max(w2_manifest_map[item_name] or 0, cnt)
+              end
+            end
+          end
         end
       end
     end
+    for wrec, _ in pairs(handled_wagons) do
+      if wrec.entity and wrec.entity.valid then
+        for _, entry in ipairs(stops_on_row) do
+          if math.abs(wrec.entity.position.y - entry.ry_stop) <= 1.5 then
+            pcall(function() wrec.entity.destroy() end)
+            break
+          end
+        end
+      end
+    end
+    for _, loco in ipairs(existing_locos) do
+      if loco and loco.valid then
+        for _, entry in ipairs(stops_on_row) do
+          if math.abs(loco.position.y - entry.ry_stop) <= 1.5 then
+            pcall(function() loco.destroy() end)
+            break
+          end
+        end
+      end
+    end
+
+    local function map_to_manifest(m)
+      local list = {}
+      for _, item_name in ipairs(TRAIN_INPUTS) do
+        if m[item_name] and m[item_name] > 0 then
+          list[#list + 1] = { name = item_name, weight = m[item_name] }
+        end
+      end
+      return list
+    end
+    local w1_alloc = allocate_wagon_slots(map_to_manifest(w1_manifest_map), 40)
+    local w2_alloc = allocate_wagon_slots(map_to_manifest(w2_manifest_map), 40)
+
+    -- Staggered clockwise off-stamp loop completely outside [0..grid_w] x [0..grid_h].
+    -- Leave a pre-staging block between depot_x (-35) and x=0 so 2*#stops trains can
+    -- keep one loaded train waiting right at the west border for every stop on the row.
+    local depot_x = -35
+    local stage_x = -11
+    local x_left = -89 - row_idx * 10
+    local x_right = (math.floor(grid_w / 2) * 2 + 1) + 16 + row_idx * 10
+    local y_bot = (math.floor(grid_h / 2) * 2 + 1) + 32 + row_idx * 10
+
+    -- West & east off-stamp straight approaches connected to stamped [1..grid_w-1].
+    for x = x_left, -1, 2 do
+      surface.create_entity{ name = "straight-rail", position = { x = x, y = ry }, direction = 4, force = force }
+    end
+    for x = grid_w + 1, x_right, 2 do
+      surface.create_entity{ name = "straight-rail", position = { x = x, y = ry }, direction = 4, force = force }
+    end
+
+    -- 4-corner clockwise perimeter return loop.
+    local sx, sy = place_turn_E_to_S(surface, force, x_right, ry)
+    for y = sy, y_bot - 14, 2 do
+      surface.create_entity{ name = "straight-rail", position = { x = sx, y = y }, direction = 0, force = force }
+    end
+    local wx, wy = place_turn_S_to_W(surface, force, sx, y_bot - 14)
+    for x = wx, x_left, -2 do
+      surface.create_entity{ name = "straight-rail", position = { x = x, y = wy }, direction = 4, force = force }
+    end
+    local nx, ny = place_turn_W_to_N(surface, force, x_left, wy)
+    for y = ny, ry + 14, -2 do
+      surface.create_entity{ name = "straight-rail", position = { x = nx, y = y }, direction = 0, force = force }
+    end
+    place_turn_N_to_E(surface, force, nx, ry + 14)
+
+    -- Signals along all 4 sides of the off-stamp loop (right-hand side of travel).
+    for y = sy, y_bot - 14, 24 do
+      surface.create_entity{ name = "rail-signal", position = { x = sx - 1.5, y = y + 0.5 }, direction = 0, force = force }
+    end
+    for x = wx - 2, x_left + 2, -24 do
+      surface.create_entity{ name = "rail-signal", position = { x = x + 0.5, y = wy - 1.5 }, direction = 4, force = force }
+    end
+    for y = ny, ry + 14, -24 do
+      surface.create_entity{ name = "rail-signal", position = { x = nx + 1.5, y = y - 0.5 }, direction = 8, force = force }
+    end
+    -- West stacker + pre-staging block signals between x_left and stamp entry.
+    surface.create_entity{ name = "rail-signal", position = { x = x_left + 2.5, y = ry + 1.5 }, direction = 12, force = force }
+    surface.create_entity{ name = "rail-signal", position = { x = depot_x - 45.5, y = ry + 1.5 }, direction = 12, force = force }
+    surface.create_entity{ name = "rail-signal", position = { x = stage_x + 2.5, y = ry + 1.5 }, direction = 12, force = force }
+    surface.create_entity{ name = "rail-signal", position = { x = grid_w + 4.5, y = ry + 1.5 }, direction = 12, force = force }
+
+    -- Off-stamp Loading Depot (no trains_limit so returning trains never deadlock).
+    local depot = surface.create_entity{ name = "train-stop", position = { x = depot_x, y = ry + 2 }, direction = 4, force = force }
+    if depot then
+      pcall(function() depot.backer_name = depot_name end)
+    end
+    surface.create_entity{ name = "rail-signal", position = { x = depot_x - 21.5, y = ry + 1.5 }, direction = 12, force = force }
+    surface.create_entity{ name = "rail-signal", position = { x = depot_x + 2.5, y = ry + 1.5 }, direction = 12, force = force }
+
+    -- Depot cargo loaders + locomotive nuclear-fuel loader.
+    place_depot_loaders(surface, force, depot_x - 10, ry, w1_alloc)
+    place_depot_loaders(surface, force, depot_x - 17, ry, w2_alloc)
+    local fuel_ch = surface.create_entity{ name = "infinity-chest", position = { x = depot_x - 2.5, y = ry - 2.5 }, force = force }
+    if fuel_ch then
+      pcall(function()
+        fuel_ch.set_infinity_container_filter(1, { name = "nuclear-fuel", count = 10, mode = "at-least" })
+      end)
+    end
+    surface.create_entity{ name = "bulk-inserter", position = { x = depot_x - 2.5, y = ry - 1.5 }, direction = 0, force = force }
+
+    -- Dedicated isolated off-stamp power for the Loading Depot (never wired to the stamp).
+    local dep_eii = surface.create_entity{
+      name = "electric-energy-interface",
+      position = { x = depot_x - 14, y = ry - 7 },
+      force = force,
+    }
+    if dep_eii then
+      pcall(function()
+        dep_eii.electric_interface_mode = defines.electric_interface_mode.primary_output
+        dep_eii.power_production = 1e10
+      end)
+    end
+    local dep_sub = surface.create_entity{ name = "substation", position = { x = depot_x - 11, y = ry - 5 }, force = force }
+    if dep_sub then
+      pcall(function() dep_sub.disconnect_neighbour() end)
+    end
+
+    -- Build automatic train schedule: Depot (full) -> Stamp Stop (any manifested item == 0).
+    local unload_conds = {}
+    local seen_item = {}
+    for _, alloc in ipairs({ w1_alloc, w2_alloc }) do
+      for _, a in ipairs(alloc) do
+        if not seen_item[a.name] then
+          seen_item[a.name] = true
+          unload_conds[#unload_conds + 1] = {
+            type = "item_count",
+            compare_type = "or",
+            condition = {
+              first_signal = { type = "item", name = a.name },
+              comparator = "=",
+              constant = 0,
+            },
+          }
+        end
+      end
+    end
+    if #unload_conds == 0 then
+      unload_conds = { { type = "empty", compare_type = "and" } }
+    end
+    local sched = {
+      current = 2,
+      records = {
+        { station = depot_name, wait_conditions = { { type = "full", compare_type = "and" } } },
+        { station = in_name, wait_conditions = unload_conds },
+      },
+    }
+
+    -- Spawn one full automatic 1-2 train at each stamped stop (on its siding or
+    -- mainline row ry_stop), plus one pre-staged at stage_x and one at depot_x on
+    -- mainline ry so simultaneous departures both get immediate replacement trains.
+    local spawn_pts = {}
+    for i = #stops_on_row, 1, -1 do
+      spawn_pts[#spawn_pts + 1] = { x = stops_on_row[i].rec.entity.position.x, y = stops_on_row[i].ry_stop }
+    end
+    spawn_pts[#spawn_pts + 1] = { x = stage_x, y = ry }
+    spawn_pts[#spawn_pts + 1] = { x = depot_x, y = ry }
+
+    for _, pt in ipairs(spawn_pts) do
+      local loco = surface.create_entity{ name = "locomotive", position = { x = pt.x - 3.0, y = pt.y }, direction = 4, force = force }
+      local w1 = surface.create_entity{ name = "cargo-wagon", position = { x = pt.x - 10.0, y = pt.y }, direction = 4, force = force }
+      local w2 = surface.create_entity{ name = "cargo-wagon", position = { x = pt.x - 17.0, y = pt.y }, direction = 4, force = force }
+      if loco and w1 and w2 then
+        pcall(function()
+          local finv = loco.get_inventory(defines.inventory.fuel)
+          if finv then finv.insert{ name = "nuclear-fuel", count = 3 } end
+        end)
+        stocked_total = stocked_total + configure_wagon_slots(w1, w1_alloc)
+        stocked_total = stocked_total + configure_wagon_slots(w2, w2_alloc)
+        pcall(function()
+          local tr = loco.train
+          if tr then
+            tr.schedule = sched
+            tr.manual_mode = false
+          end
+        end)
+        trains_spawned = trains_spawned + 1
+      else
+        add_error(setup_errors, string.format(
+          "failed to spawn automatic 1-2 train at x=%.1f row=%d",
+          pt.x, pt.y
+        ))
+      end
+    end
   end
 
+  -- Legacy vertical-spur fallback ONLY for isolated vertical (dir=0) test fixtures
+  -- that have no eastbound train-stop on their track (e.g. unit calibration cases).
   local supply_wagons = {}
-  local stocked = 0
-  for _, rec in ipairs(wagon_recs) do
-    local w = rec.entity
-    local items = {}
-    local preloaded = rec.preloaded_items or {}
-    for _, item_name in ipairs(TRAIN_INPUTS) do
-      local cnt = preloaded[item_name]
-      if cnt and cnt > 0 then
-        items[#items + 1] = { name = item_name, target = cnt }
-      end
-    end
-    -- Fallback only if the wagon had no preloaded contract inputs specified.
-    if #items == 0 then
+  for _, wrec in ipairs(wagon_recs) do
+    if not handled_wagons[wrec] and wrec.entity.valid then
+      local w = wrec.entity
+      local items = {}
+      local preloaded = wrec.preloaded_items or {}
       for _, item_name in ipairs(TRAIN_INPUTS) do
-        local proto = prototypes.item[item_name]
-        local stack = (proto and proto.stack_size) or 50
-        items[#items + 1] = { name = item_name, target = stack }
+        local cnt = preloaded[item_name]
+        if cnt and cnt > 0 then
+          items[#items + 1] = { name = item_name, target = cnt }
+        end
       end
+      if #items == 0 then
+        for _, item_name in ipairs(TRAIN_INPUTS) do
+          local proto = prototypes.item[item_name]
+          local stack = (proto and proto.stack_size) or 50
+          items[#items + 1] = { name = item_name, target = stack }
+        end
+      end
+      local entry = { entity = w, items = items }
+      stocked_total = stocked_total + replenish_wagon_entry(entry)
+      supply_wagons[#supply_wagons + 1] = entry
     end
-    local entry = { entity = w, items = items }
-    stocked = stocked + replenish_wagon_entry(entry)
-    supply_wagons[#supply_wagons + 1] = entry
   end
 
   return {
-    stops = #stops,
+    stops = #east_stops,
+    through_rail_rows = #row_ys,
+    automatic_trains_spawned = trains_spawned,
     blueprint_cargo_wagons = #wagon_recs,
-    locomotives_spawned = locomotives_spawned,
-    stocked_items = stocked,
+    locomotives_spawned = trains_spawned,
+    stocked_items = stocked_total,
     supply_wagons = supply_wagons,
   }
 end
@@ -1256,9 +1633,9 @@ local function build_and_run(req)
   local grid_py = grid_y * stamp_h
   local setup_errors = {}
 
-  generate_area(surface, -280, -120, grid_px + 64, grid_py + 64)
-  clear_surface_entities(surface, -8, -8, grid_px + 8, grid_py + 8)
-  set_lab_tiles(surface, 0, 0, grid_px, grid_py)
+  generate_area(surface, -280, -120, grid_px + 140, grid_py + 140)
+  clear_surface_entities(surface, -200, -80, grid_px + 120, grid_py + 120)
+  set_lab_tiles(surface, -160, -64, grid_px + 112, grid_py + 112)
   apply_research(force, setup_errors)
   pcall(function() game.speed = 1000 end)
 
@@ -1333,6 +1710,12 @@ local function build_and_run(req)
       active_sum = 0, active_max = 0,
       charging_sum = 0, charging_max = 0,
       waiting_sum = 0, waiting_max = 0,
+      train_arrivals_warmup = 0,
+      train_departures_warmup = 0,
+      train_depot_arrivals_warmup = 0,
+      train_arrivals_measure = 0,
+      train_departures_measure = 0,
+      train_depot_arrivals_measure = 0,
     },
   }
   S.networks = collect_networks(stamped)
@@ -1470,6 +1853,16 @@ local function finish_measurement()
       entity_counts = entity_counts,
       entity_total = total_entities,
       robots = robot_stats,
+      trains = {
+        automatic_trains = S.ext_train and S.ext_train.automatic_trains_spawned or 0,
+        through_rail_rows = S.ext_train and S.ext_train.through_rail_rows or 0,
+        arrivals_warmup = m.train_arrivals_warmup or 0,
+        departures_warmup = m.train_departures_warmup or 0,
+        depot_arrivals_warmup = m.train_depot_arrivals_warmup or 0,
+        arrivals_measure = m.train_arrivals_measure or 0,
+        departures_measure = m.train_departures_measure or 0,
+        depot_arrivals_measure = m.train_depot_arrivals_measure or 0,
+      },
       produced_science_pack_spm = produced_spm,
       machine_status = (function()
         local status_names = {}
@@ -1619,3 +2012,27 @@ script.on_load(function()
 end)
 
 script.on_event(defines.events.on_tick, on_tick)
+
+if defines and defines.events and defines.events.on_train_changed_state then
+  script.on_event(defines.events.on_train_changed_state, function(ev)
+    if not S or S.done or not S.measure then return end
+    local tr = ev.train
+    if not (tr and tr.valid) then return end
+    local m = S.measure
+    local in_measure = (S.phase == "measure")
+    local wait_st = defines.train_state and defines.train_state.wait_station
+    if wait_st and tr.state == wait_st and tr.station and tr.station.valid then
+      local sname = tr.station.backer_name or ""
+      if sname:find("^fopt%-in%-r") then
+        if in_measure then m.train_arrivals_measure = (m.train_arrivals_measure or 0) + 1
+        else m.train_arrivals_warmup = (m.train_arrivals_warmup or 0) + 1 end
+      elseif sname:find("^fopt%-depot%-r") then
+        if in_measure then m.train_depot_arrivals_measure = (m.train_depot_arrivals_measure or 0) + 1
+        else m.train_depot_arrivals_warmup = (m.train_depot_arrivals_warmup or 0) + 1 end
+      end
+    elseif wait_st and ev.old_state == wait_st then
+      if in_measure then m.train_departures_measure = (m.train_departures_measure or 0) + 1
+      else m.train_departures_warmup = (m.train_departures_warmup or 0) + 1 end
+    end
+  end)
+end
