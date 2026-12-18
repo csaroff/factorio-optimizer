@@ -62,6 +62,29 @@ pub struct LabSetup {
     pub loadout: ModuleLoadout,
 }
 
+/// One group of identical labs (same prototype spec, modules, and beacon coverage).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LabGroup {
+    pub count: f64,
+    pub machine: beacon::MachineSpec,
+    pub loadout: ModuleLoadout,
+}
+
+/// Exact physical overrides from a concrete `Layout` (distinct powered beacons,
+/// heterogeneous per-lab groups, catalog lab research bonus, and beacon wattage).
+/// Abstract presets leave all fields `None`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ExactLayoutOverrides {
+    /// Physical count of distinct powered beacons to bill once.
+    pub distinct_beacon_count: Option<f64>,
+    /// Power draw per beacon in watts (`None` uses `BEACON_ENERGY_WATTS`).
+    pub beacon_watts_each: Option<f64>,
+    /// Exact per-group lab loadouts (replaces homogeneous `input.lab` when `Some`).
+    pub lab_groups: Option<Vec<LabGroup>>,
+    /// Force-level `laboratory-speed` research bonus (`None` uses `LAB_SPEED_RESEARCH_BONUS_L6`).
+    pub lab_speed_research_bonus: Option<f64>,
+}
+
 /// Logistics side of the stamp.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LogisticsInput {
@@ -141,10 +164,19 @@ pub struct EvalResult {
 
 /// Evaluate one stamp configuration analytically.
 pub fn evaluate_analytical(input: &AnalyticalInput) -> Result<EvalResult, EvalError> {
+    evaluate_analytical_with_overrides(input, &ExactLayoutOverrides::default())
+}
+
+/// Evaluate one stamp configuration analytically with optional exact physical
+/// overrides (distinct powered beacons and heterogeneous per-lab groups).
+pub fn evaluate_analytical_with_overrides(
+    input: &AnalyticalInput,
+    overrides: &ExactLayoutOverrides,
+) -> Result<EvalResult, EvalError> {
     // --- Machine physics and LP groups ------------------------------------
     let mut groups: Vec<MachineGroup> = Vec::with_capacity(input.machines.len());
     let mut power_entries: Vec<MachinePowerEntry> = Vec::with_capacity(input.machines.len());
-    let mut total_beacons = 0.0;
+    let mut estimated_beacons = 0.0;
     let mut fluid_boxes = 0.0;
     for assignment in &input.machines {
         let recipe = input
@@ -170,7 +202,7 @@ pub fn evaluate_analytical(input: &AnalyticalInput) -> Result<EvalResult, EvalEr
             utilization: 0.0, // filled in after the LP solve
             count: assignment.machine_count,
         });
-        total_beacons += shared_beacon_count(
+        estimated_beacons += shared_beacon_count(
             assignment.machine_count,
             &assignment.loadout,
         );
@@ -181,17 +213,101 @@ pub fn evaluate_analytical(input: &AnalyticalInput) -> Result<EvalResult, EvalEr
     }
 
     // --- Labs ---------------------------------------------------------------
-    let lab_physics = machine_physics(beacon::MachineSpec::LAB, &input.lab.loadout, &input.beacon, true);
-    let lab = lab_rates(
-        input.unit_time_seconds,
-        input.packs_per_unit_per_type,
-        &input.lab.loadout,
-        &input.beacon,
-        beacon::MachineSpec::LAB.base_crafting_speed,
-        LAB_SPEED_RESEARCH_BONUS_L6,
-    );
-    let sink_cap_per_s = input.lab.count * lab.packs_per_minute_per_type / 60.0;
-    total_beacons += shared_beacon_count(input.lab.count, &input.lab.loadout);
+    let lab_speed_bonus = overrides
+        .lab_speed_research_bonus
+        .unwrap_or(LAB_SPEED_RESEARCH_BONUS_L6);
+    let mut lab_power_entries: Vec<MachinePowerEntry> = Vec::new();
+    let total_lab_count: f64;
+    let sink_cap_per_s: f64;
+    let lab: LabRates;
+
+    if let Some(lab_groups) = &overrides.lab_groups {
+        let mut count_sum = 0.0;
+        let mut packs_per_min_sum = 0.0;
+        let mut units_per_min_sum = 0.0;
+        let mut eff_speed_sum = 0.0;
+        for lg in lab_groups {
+            if lg.count <= 0.0 {
+                continue;
+            }
+            let lp = machine_physics(lg.machine, &lg.loadout, &input.beacon, true);
+            let lr = lab_rates(
+                input.unit_time_seconds,
+                input.packs_per_unit_per_type,
+                &lg.loadout,
+                &input.beacon,
+                lg.machine.base_crafting_speed,
+                lab_speed_bonus,
+            );
+            count_sum += lg.count;
+            packs_per_min_sum += lg.count * lr.packs_per_minute_per_type;
+            units_per_min_sum += lg.count * lr.research_units_per_minute;
+            eff_speed_sum += lg.count * lr.effective_speed;
+            lab_power_entries.push(MachinePowerEntry {
+                active_watts: lp.active_power_watts,
+                idle_drain_watts: lp.idle_drain_watts,
+                utilization: 0.0,
+                count: lg.count,
+            });
+            estimated_beacons += shared_beacon_count(lg.count, &lg.loadout);
+        }
+        total_lab_count = count_sum;
+        sink_cap_per_s = packs_per_min_sum / 60.0;
+        if count_sum > 0.0 {
+            let avg_eff_speed = eff_speed_sum / count_sum;
+            let avg_packs_per_min = packs_per_min_sum / count_sum;
+            let avg_units_per_min = units_per_min_sum / count_sum;
+            let eff_productivity = if packs_per_min_sum > 0.0 {
+                (units_per_min_sum / packs_per_min_sum) - 1.0
+            } else {
+                0.0
+            };
+            lab = LabRates {
+                effective_speed: avg_eff_speed,
+                unit_time_effective_seconds: if avg_eff_speed > 0.0 {
+                    input.unit_time_seconds / avg_eff_speed
+                } else {
+                    f64::INFINITY
+                },
+                packs_per_minute_per_type: avg_packs_per_min,
+                research_units_per_minute: avg_units_per_min,
+                productivity: eff_productivity,
+            };
+        } else {
+            lab = LabRates {
+                effective_speed: 0.0,
+                unit_time_effective_seconds: f64::INFINITY,
+                packs_per_minute_per_type: 0.0,
+                research_units_per_minute: 0.0,
+                productivity: 0.0,
+            };
+        }
+    } else {
+        let lab_physics =
+            machine_physics(beacon::MachineSpec::LAB, &input.lab.loadout, &input.beacon, true);
+        lab = lab_rates(
+            input.unit_time_seconds,
+            input.packs_per_unit_per_type,
+            &input.lab.loadout,
+            &input.beacon,
+            beacon::MachineSpec::LAB.base_crafting_speed,
+            lab_speed_bonus,
+        );
+        total_lab_count = input.lab.count;
+        sink_cap_per_s = input.lab.count * lab.packs_per_minute_per_type / 60.0;
+        estimated_beacons += shared_beacon_count(input.lab.count, &input.lab.loadout);
+        lab_power_entries.push(MachinePowerEntry {
+            active_watts: lab_physics.active_power_watts,
+            idle_drain_watts: lab_physics.idle_drain_watts,
+            utilization: 0.0,
+            count: input.lab.count,
+        });
+    }
+
+    let total_beacons = overrides
+        .distinct_beacon_count
+        .unwrap_or(estimated_beacons);
+    let beacon_watts_each = overrides.beacon_watts_each.unwrap_or(BEACON_ENERGY_WATTS);
 
     // --- Flow LP ------------------------------------------------------------
     let problem = FlowProblem {
@@ -208,7 +324,7 @@ pub fn evaluate_analytical(input: &AnalyticalInput) -> Result<EvalResult, EvalEr
     // Fill machine utilizations from the solve (groups line up 1:1 with
     // assignments), then labs scale with the sink rate.
     let mut active_machines = 0.0;
-    let mut machine_count_total = input.lab.count;
+    let mut machine_count_total = total_lab_count;
     for (entry, group_report) in power_entries.iter_mut().zip(&flow.groups) {
         entry.utilization = group_report.utilization;
         active_machines += entry.count * entry.utilization;
@@ -219,13 +335,11 @@ pub fn evaluate_analytical(input: &AnalyticalInput) -> Result<EvalResult, EvalEr
     } else {
         0.0
     };
-    active_machines += input.lab.count * lab_utilization;
-    power_entries.push(MachinePowerEntry {
-        active_watts: lab_physics.active_power_watts,
-        idle_drain_watts: lab_physics.idle_drain_watts,
-        utilization: lab_utilization,
-        count: input.lab.count,
-    });
+    active_machines += total_lab_count * lab_utilization;
+    for mut entry in lab_power_entries {
+        entry.utilization = lab_utilization;
+        power_entries.push(entry);
+    }
 
     // --- Logistics ----------------------------------------------------------
     let mut robot_demand_items_per_s = 0.0;
@@ -251,7 +365,7 @@ pub fn evaluate_analytical(input: &AnalyticalInput) -> Result<EvalResult, EvalEr
     let power = power_breakdown(&PowerInputs {
         machines: power_entries,
         beacon_count: total_beacons,
-        beacon_watts_each: BEACON_ENERGY_WATTS,
+        beacon_watts_each,
         roboport_count: input.logistics.roboport_count,
         roboport_params: input.logistics.roboport_params,
         robot_charging_w: robot_report.charging_demand_w,
@@ -784,5 +898,92 @@ mod tests {
             evaluate_analytical(&input),
             Err(EvalError::ExternalItemProduced { .. })
         ));
+    }
+
+    #[test]
+    fn overrides_bill_distinct_beacons_and_exact_heterogeneous_labs() {
+        // Minimal 1-item imported sink so non-lab machine active power is strictly 0 W.
+        let mut input = AnalyticalInput {
+            network: Vec::new(),
+            machines: Vec::new(),
+            lab: LabSetup {
+                count: 2.0,
+                loadout: ModuleLoadout::plain(2, MODULE_PRODUCTIVITY_2),
+            },
+            beacon: BeaconPhysics::default(),
+            supplies: vec![Supply {
+                item: "space-science-pack".to_string(),
+                max_rate_per_s: 100.0,
+            }],
+            transport_caps: Vec::new(),
+            objective: ObjectiveSpec {
+                produced_items: Vec::new(),
+                imported_items: vec!["space-science-pack".to_string()],
+            },
+            unit_time_seconds: 60.0,
+            packs_per_unit_per_type: 1.0,
+            logistics: LogisticsInput::default(),
+            ups_weights: None,
+            footprint_tiles: 100.0,
+        };
+
+        // Group A: 1 unbeaconed lab with 2x Prod 2 -> 2.8 packs/min, prod 0.12, 132 kW active.
+        // Group B: 1 lab with 2x Speed 2 and 4 beacons (2x Speed 2 each):
+        //   beacon_speed = 4 * 1.5 * 0.5 * 0.60 = +1.80 -> speed_mult = 1 + 0.60 + 1.80 = 3.40
+        //   packs/min = 3.5 * 3.40 = 11.9, prod 0.0
+        //   beacon_cons = 4 * 1.5 * 0.5 * 1.20 = +3.60 -> cons_mult = 1 + 1.20 + 3.60 = 5.80
+        //   active_w = 60_000 * 5.80 = 348 kW.
+        let lab_a = LabGroup {
+            count: 1.0,
+            machine: beacon::MachineSpec::LAB,
+            loadout: ModuleLoadout::plain(2, MODULE_PRODUCTIVITY_2),
+        };
+        let lab_b = LabGroup {
+            count: 1.0,
+            machine: beacon::MachineSpec::LAB,
+            loadout: ModuleLoadout {
+                machine_modules: vec![MODULE_SPEED_2; 2],
+                beacon_modules: vec![MODULE_SPEED_2; 2],
+                beacons_per_machine: 4,
+                machines_per_beacon: 1,
+            },
+        };
+
+        // At 100% lab utilization, distinct_beacon_count = 3 (overrides the 4-link estimate).
+        let overrides = ExactLayoutOverrides {
+            distinct_beacon_count: Some(3.0),
+            beacon_watts_each: Some(BEACON_ENERGY_WATTS),
+            lab_groups: Some(vec![lab_a.clone(), lab_b.clone()]),
+            lab_speed_research_bonus: Some(LAB_SPEED_RESEARCH_BONUS_L6),
+        };
+        let full = evaluate_analytical_with_overrides(&input, &overrides).unwrap();
+        close(full.spm, 2.8 + 11.9);
+        close(full.research_units_per_min, 2.8 * 1.12 + 11.9 * 1.0);
+        close(full.power.machine_active_w, 132_000.0 + 348_000.0);
+        close(full.power.beacon_w, 3.0 * BEACON_ENERGY_WATTS);
+
+        // At 50% lab utilization (cap space-science-pack to half of 14.7 SPM = 7.35/60 packs/s).
+        input.supplies = vec![Supply {
+            item: "space-science-pack".to_string(),
+            max_rate_per_s: (2.8 + 11.9) * 0.5 / 60.0,
+        }];
+        let half = evaluate_analytical_with_overrides(&input, &overrides).unwrap();
+        close(half.spm, (2.8 + 11.9) * 0.5);
+        close(half.research_units_per_min, (2.8 * 1.12 + 11.9) * 0.5);
+        close(half.power.machine_active_w, (132_000.0 + 348_000.0) * 0.5);
+        close(half.power.beacon_w, 3.0 * BEACON_ENERGY_WATTS);
+
+        // Zero lab groups -> 0 SPM, 0 lab active power.
+        let zero_overrides = ExactLayoutOverrides {
+            distinct_beacon_count: Some(0.0),
+            beacon_watts_each: Some(BEACON_ENERGY_WATTS),
+            lab_groups: Some(Vec::new()),
+            lab_speed_research_bonus: Some(0.0),
+        };
+        let zero = evaluate_analytical_with_overrides(&input, &zero_overrides).unwrap();
+        close(zero.spm, 0.0);
+        close(zero.research_units_per_min, 0.0);
+        close(zero.power.machine_active_w, 0.0);
+        close(zero.power.beacon_w, 0.0);
     }
 }

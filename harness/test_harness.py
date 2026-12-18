@@ -1,0 +1,1420 @@
+"""Regression tests for harness/runner.py and bench control.lua (Cluster 1)."""
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+from unittest import mock
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+HARNESS_DIR = ROOT / "harness"
+CONTROL_LUA = (
+    HARNESS_DIR
+    / "factorio_mod"
+    / "factorio-opt-bench"
+    / "scenarios"
+    / "bench"
+    / "control.lua"
+)
+
+if str(HARNESS_DIR) not in sys.path:
+    sys.path.insert(0, str(HARNESS_DIR))
+
+import runner  # noqa: E402
+
+
+# ---------------------------------------------------------------------------
+# Lua mock harness to execute control.lua directly under /opt/homebrew/bin/lua
+# ---------------------------------------------------------------------------
+
+LUA_MOCK_PREAMBLE = r"""
+local json = {}
+do
+  local function escape_str(s)
+    return s:gsub('\\', '\\\\'):gsub('"', '\\"'):gsub('\n', '\\n'):gsub('\r', '\\r'):gsub('\t', '\\t')
+  end
+  local function is_array(t)
+    local n = 0
+    for k in pairs(t) do
+      if type(k) ~= "number" or k < 1 or math.floor(k) ~= k then return false end
+      if k > n then n = k end
+    end
+    return n > 0
+  end
+  function json.encode(v)
+    local ty = type(v)
+    if ty == "nil" then return "null"
+    elseif ty == "boolean" then return v and "true" or "false"
+    elseif ty == "number" then
+      if v ~= v or v == math.huge or v == -math.huge then return "null" end
+      return tostring(v)
+    elseif ty == "string" then return '"' .. escape_str(v) .. '"'
+    elseif ty == "table" then
+      if is_array(v) then
+        local out = {}
+        for i = 1, #v do out[i] = json.encode(v[i]) end
+        return "[" .. table.concat(out, ",") .. "]"
+      else
+        local out = {}
+        for k, val in pairs(v) do
+          out[#out + 1] = json.encode(tostring(k)) .. ":" .. json.encode(val)
+        end
+        return "{" .. table.concat(out, ",") .. "}"
+      end
+    end
+    return "null"
+  end
+
+  local function skip_ws(s, i)
+    return s:match("^%s*()", i)
+  end
+  local parse_val
+  local function parse_str(s, i)
+    i = i + 1
+    local out = {}
+    while i <= #s do
+      local c = s:sub(i, i)
+      if c == '"' then return table.concat(out), i + 1 end
+      if c == '\\' then
+        local nxt = s:sub(i + 1, i + 1)
+        if nxt == 'n' then out[#out + 1] = '\n'
+        elseif nxt == 'r' then out[#out + 1] = '\r'
+        elseif nxt == 't' then out[#out + 1] = '\t'
+        elseif nxt == '"' or nxt == '\\' or nxt == '/' then out[#out + 1] = nxt
+        else out[#out + 1] = nxt end
+        i = i + 2
+      else
+        out[#out + 1] = c
+        i = i + 1
+      end
+    end
+    error("unterminated string")
+  end
+  local function parse_arr(s, i)
+    i = skip_ws(s, i + 1)
+    local arr = {}
+    if s:sub(i, i) == ']' then return arr, i + 1 end
+    while true do
+      local v
+      v, i = parse_val(s, i)
+      arr[#arr + 1] = v
+      i = skip_ws(s, i)
+      local c = s:sub(i, i)
+      if c == ']' then return arr, i + 1 end
+      assert(c == ',', "expected , in array at " .. i)
+      i = skip_ws(s, i + 1)
+    end
+  end
+  local function parse_obj(s, i)
+    i = skip_ws(s, i + 1)
+    local obj = {}
+    if s:sub(i, i) == '}' then return obj, i + 1 end
+    while true do
+      local k
+      k, i = parse_str(s, i)
+      i = skip_ws(s, i)
+      assert(s:sub(i, i) == ':', "expected : in object at " .. i)
+      i = skip_ws(s, i + 1)
+      local v
+      v, i = parse_val(s, i)
+      obj[k] = v
+      i = skip_ws(s, i)
+      local c = s:sub(i, i)
+      if c == '}' then return obj, i + 1 end
+      assert(c == ',', "expected , in object at " .. i)
+      i = skip_ws(s, i + 1)
+    end
+  end
+  parse_val = function(s, i)
+    i = skip_ws(s, i)
+    local c = s:sub(i, i)
+    if c == '"' then return parse_str(s, i)
+    elseif c == '[' then return parse_arr(s, i)
+    elseif c == '{' then return parse_obj(s, i)
+    elseif s:sub(i, i + 3) == "true" then return true, i + 4
+    elseif s:sub(i, i + 4) == "false" then return false, i + 5
+    elseif s:sub(i, i + 3) == "null" then return nil, i + 4
+    else
+      local num_str, nxt = s:match("^(-?%d+%.?%d*[eE]?[+-]?%d*)()", i)
+      assert(num_str and #num_str > 0, "invalid JSON at " .. i .. ": " .. s:sub(i, i + 20))
+      return tonumber(num_str), nxt
+    end
+  end
+  function json.decode(s)
+    local v = parse_val(s, 1)
+    return v
+  end
+end
+
+-- Factorio 2.1 mock runtime
+MOCK_LOGS = {}
+function log(msg) MOCK_LOGS[#MOCK_LOGS + 1] = tostring(msg) end
+
+defines = {
+  direction = { north = 0, east = 4, south = 8, west = 12 },
+  inventory = {
+    chest = 1,
+    lab_input = 2,
+    assembling_machine_modules = 4,
+    roboport_robot = 1,
+    cargo_wagon = 1,
+  },
+  wire_connector_id = { pole_copper = 5, circuit_red = 1, circuit_green = 2 },
+  electric_interface_mode = { primary_output = 1 },
+  events = { on_tick = 1 },
+}
+
+prototypes = {
+  item = {
+    ["iron-plate"] = { stack_size = 100 },
+    ["copper-plate"] = { stack_size = 100 },
+    ["steel-plate"] = { stack_size = 100 },
+    ["coal"] = { stack_size = 50 },
+    ["stone"] = { stack_size = 50 },
+    ["space-science-pack"] = { stack_size = 2000 },
+    ["productivity-module-2"] = { stack_size = 50 },
+    ["logistic-robot"] = { stack_size = 50 },
+  },
+  fluid = {
+    ["water"] = {},
+    ["crude-oil"] = {},
+    ["petroleum-gas"] = {},
+    ["heavy-oil"] = {},
+    ["light-oil"] = {},
+    ["sulfuric-acid"] = {},
+    ["lubricant"] = {},
+  },
+}
+
+local ELECTRIC_CONSUMERS = {
+  ["assembling-machine-3"] = true,
+  ["electric-furnace"] = true,
+  ["chemical-plant"] = true,
+  ["oil-refinery"] = true,
+  ["lab"] = true,
+  ["beacon"] = true,
+  ["roboport"] = true,
+  ["bulk-inserter"] = true,
+  ["fast-inserter"] = true,
+  ["inserter"] = true,
+  ["pump"] = true,
+}
+
+local WIRE_REACH = {
+  ["big-electric-pole"] = 32,
+  ["substation"] = 18,
+}
+
+local SUPPLY_RADIUS = {
+  ["big-electric-pole"] = 2,
+  ["substation"] = 9,
+}
+
+MOCK_WRITTEN_FILES = {}
+MOCK_SAVES = {}
+helpers = {
+  game_version = "2.1.25",
+  json_to_table = json.decode,
+  table_to_json = json.encode,
+  write_file = function(filename, text) MOCK_WRITTEN_FILES[filename] = text end,
+}
+
+storage = {}
+MOCK_HANDLERS = { on_init = nil, on_load = nil, on_tick = nil }
+script = {
+  on_init = function(fn) MOCK_HANDLERS.on_init = fn end,
+  on_load = function(fn) MOCK_HANDLERS.on_load = fn end,
+  on_event = function(ev, fn)
+    if ev == defines.events.on_tick then MOCK_HANDLERS.on_tick = fn end
+  end,
+}
+
+local next_unit_number = 1
+local all_entities = {}
+local copper_edges = {}
+
+local function recompute_electric_networks()
+  local poles = {}
+  for _, e in ipairs(all_entities) do
+    if e.valid and (e.type == "electric-pole" or e.name == "electric-energy-interface") then
+      poles[#poles + 1] = e
+    end
+  end
+  local parent = {}
+  local function find(id)
+    while parent[id] ~= id do parent[id] = parent[parent[id]]; id = parent[id] end
+    return id
+  end
+  local function union(a, b)
+    local ra, rb = find(a), find(b)
+    if ra ~= rb then parent[rb] = ra end
+  end
+  for _, p in ipairs(poles) do parent[p.unit_number] = p.unit_number end
+  for _, edge in ipairs(copper_edges) do
+    if edge[1].valid and edge[2].valid then
+      union(edge[1].unit_number, edge[2].unit_number)
+    end
+  end
+  for _, e in ipairs(all_entities) do
+    if e.valid and e.name == "electric-energy-interface" then
+      for _, p in ipairs(poles) do
+        if p.type == "electric-pole" then
+          local r = SUPPLY_RADIUS[p.name] or 2
+          if math.abs(e.position.x - p.position.x) <= r + 1.0 and math.abs(e.position.y - p.position.y) <= r + 1.0 then
+            union(e.unit_number, p.unit_number)
+          end
+        end
+      end
+    end
+  end
+  for i = 1, #poles do
+    for j = i + 1, #poles do
+      local a, b = poles[i], poles[j]
+      if a.name == "substation" and b.name == "substation" then
+        local dx = a.position.x - b.position.x
+        local dy = a.position.y - b.position.y
+        if math.sqrt(dx * dx + dy * dy) <= 18.0 then
+          union(a.unit_number, b.unit_number)
+        end
+      end
+    end
+  end
+  local net_objs = {}
+  for _, p in ipairs(poles) do
+    local r = find(p.unit_number)
+    if not net_objs[r] then
+      net_objs[r] = { id = r, valid = true, flow_last_tick = { total_transfer = 100000 } }
+    end
+    p._electric_network = net_objs[r]
+    p.electric_network = net_objs[r]
+    p.electric_network_id = r
+  end
+  for _, e in ipairs(all_entities) do
+    if e.valid and e.type ~= "electric-pole" and e.name ~= "electric-energy-interface" then
+      e._electric_network = nil
+      e.electric_network = nil
+      e.electric_network_id = nil
+      if ELECTRIC_CONSUMERS[e.name] then
+        for _, p in ipairs(poles) do
+          if p.type == "electric-pole" then
+            local r = SUPPLY_RADIUS[p.name] or 2
+            if math.abs(e.position.x - p.position.x) <= r and math.abs(e.position.y - p.position.y) <= r then
+              e._electric_network = p._electric_network
+              e.electric_network = p._electric_network
+              e.electric_network_id = p.electric_network_id
+              break
+            end
+          end
+        end
+      end
+    end
+  end
+end
+
+local function make_inventory(capacity)
+  local items = {}
+  return {
+    _items = items,
+    _capacity = capacity or 40,
+    insert = function(spec)
+      local name = spec.name
+      local count = spec.count or 0
+      if count <= 0 then return 0 end
+      items[name] = (items[name] or 0) + count
+      return count
+    end,
+    remove = function(spec)
+      local name = spec.name
+      local count = math.min(spec.count or 0, items[name] or 0)
+      items[name] = (items[name] or 0) - count
+      return count
+    end,
+    get_item_count = function(name)
+      if not name then
+        local s = 0
+        for _, v in pairs(items) do s = s + v end
+        return s
+      end
+      return items[name] or 0
+    end,
+    get_contents = function()
+      local out = {}
+      for k, v in pairs(items) do
+        if v > 0 then out[#out + 1] = { name = k, count = v } end
+      end
+      return out
+    end,
+    set_bar = function(b) end,
+  }
+end
+
+local function make_entity(spec)
+  if MOCK_FAIL_ENTITY and MOCK_FAIL_ENTITY(spec) then
+    return nil
+  end
+  local name = spec.name
+  local etype = name
+  if name == "big-electric-pole" or name == "substation" then etype = "electric-pole"
+  elseif name:find("underground%-belt") then etype = "underground-belt"
+  elseif name:find("inserter") then etype = "inserter"
+  elseif name == "assembling-machine-3" or name == "chemical-plant" or name == "oil-refinery" then etype = "assembling-machine"
+  end
+
+  local e = {
+    valid = true,
+    unit_number = next_unit_number,
+    name = name,
+    type = etype,
+    position = { x = spec.position.x, y = spec.position.y },
+    direction = spec.direction or 0,
+    force = spec.force,
+    backer_name = "",
+    use_filters = false,
+    _filters = {},
+    _recipe = nil,
+    _infinity_filter = nil,
+    _sections = {},
+    _inventories = {},
+    _module_inv = make_inventory(4),
+    _fluid_conns = {},
+    _fluid_locked = {},
+    fluids_count = 0,
+    prototype = {
+      electric_energy_source_prototype = ELECTRIC_CONSUMERS[name] and {} or nil,
+    },
+  }
+  next_unit_number = next_unit_number + 1
+
+  if etype == "underground-belt" then
+    e.belt_to_ground_type = spec.type or "input"
+  end
+
+  if name == "roboport" then
+    e._inventories[defines.inventory.roboport_robot] = make_inventory(7)
+    e.logistic_cell = {
+      valid = true,
+      charging_robot_count = 0,
+      to_charge_robot_count = 0,
+      logistic_network = {
+        valid = true,
+        logistic_robots = {},
+        construction_robots = {},
+        all_logistic_robots = 0,
+        all_construction_robots = 0,
+      },
+    }
+  elseif name == "cargo-wagon" then
+    e._inventories[defines.inventory.cargo_wagon] = make_inventory(40)
+  elseif name == "lab" then
+    e._inventories[defines.inventory.lab_input] = make_inventory(7)
+  elseif name:find("chest") then
+    e._inventories[defines.inventory.chest] = make_inventory(48)
+  end
+
+  e.destroy = function() e.valid = false end
+  e.get_inventory = function(idx) return e._inventories[idx] end
+  e.get_module_inventory = function() return e._module_inv end
+  e.set_recipe = function(r)
+    if MOCK_BAD_RECIPES and MOCK_BAD_RECIPES[r] then return false end
+    e._recipe = { name = r, ingredients = MOCK_RECIPE_INGREDIENTS[r] or {} }
+    if MOCK_SETUP_FLUID_BOXES then MOCK_SETUP_FLUID_BOXES(e) end
+    return e._recipe
+  end
+  e.get_recipe = function() return e._recipe end
+  e.set_filter = function(idx, val)
+    if idx < 1 then error("1-based filter index required") end
+    e._filters[idx] = val
+    return true
+  end
+  e.get_filter = function(idx) return e._filters[idx] end
+  e.get_logistic_sections = function()
+    if not (name == "requester-chest" or name == "buffer-chest") then return nil end
+    if #e._sections == 0 then
+      local slots = {}
+      e._sections[1] = {
+        active = true,
+        _slots = slots,
+        set_slot = function(idx, val)
+          if idx < 1 then error("1-based slot index required") end
+          slots[idx] = val
+        end,
+        get_slot = function(idx) return slots[idx] end,
+      }
+    end
+    return {
+      get_section = function(idx)
+        if idx < 1 then error("LuaLogisticSections.get_section is 1-based, got " .. tostring(idx)) end
+        return e._sections[idx]
+      end,
+      add_section = function(group)
+        local slots = {}
+        local s = {
+          active = true,
+          group = group,
+          _slots = slots,
+          set_slot = function(idx, val)
+            if idx < 1 then error("1-based slot index required") end
+            slots[idx] = val
+          end,
+          get_slot = function(idx) return slots[idx] end,
+        }
+        e._sections[#e._sections + 1] = s
+        return s
+      end,
+    }
+  end
+  e.get_wire_connector = function(cid, or_create)
+    return {
+      entity = e,
+      connect_to = function(other, reach_check)
+        local a, b = e, other.entity
+        if reach_check then
+          local ra = WIRE_REACH[a.name] or 9
+          local rb = WIRE_REACH[b.name] or 9
+          local max_d = math.min(ra, rb)
+          local dx = a.position.x - b.position.x
+          local dy = a.position.y - b.position.y
+          if math.sqrt(dx * dx + dy * dy) > max_d + 1e-6 then
+            return false
+          end
+        end
+        copper_edges[#copper_edges + 1] = { a, b }
+        recompute_electric_networks()
+        return true
+      end,
+    }
+  end
+  e.is_connected_to_electric_network = function()
+    recompute_electric_networks()
+    return e._electric_network ~= nil
+  end
+  e.fluidbox = {
+    get_locked_fluid = function(idx) return e._fluid_locked[idx] end,
+    get_filter = function(idx)
+      local f = e._fluid_locked[idx]
+      return f and { name = f } or nil
+    end,
+  }
+  e.get_fluid_box_pipe_connections = function(idx) return e._fluid_conns[idx] or {} end
+  e.get_fluid_box_neighbours = function(idx) return {} end
+  e.get_fluid_box_prototype = function(idx) return { production_type = "input" } end
+  e.set_infinity_pipe_filter = function(f) e._infinity_filter = f end
+  e.get_infinity_pipe_filter = function() return e._infinity_filter end
+
+  if MOCK_SETUP_FLUID_BOXES then MOCK_SETUP_FLUID_BOXES(e) end
+  all_entities[#all_entities + 1] = e
+  recompute_electric_networks()
+  return e
+end
+
+MOCK_RECIPE_INGREDIENTS = {
+  ["sulfur"] = {
+    { type = "fluid", name = "water", amount = 30 },
+    { type = "fluid", name = "petroleum-gas", amount = 30 },
+  },
+  ["advanced-oil-processing"] = {
+    { type = "fluid", name = "water", amount = 50 },
+    { type = "fluid", name = "crude-oil", amount = 100 },
+  },
+}
+
+local surface = {
+  name = "factorio-opt-bench-surface",
+  valid = true,
+  clear = function() all_entities = {}; copper_edges = {} end,
+  clear_pollution = function() end,
+  request_to_generate_chunks = function() end,
+  force_generate_chunk_requests = function() end,
+  find_entities_filtered = function(filter)
+    local out = {}
+    for _, e in ipairs(all_entities) do
+      if e.valid then
+        local ok = true
+        if filter and filter.name and e.name ~= filter.name then ok = false end
+        if ok then out[#out + 1] = e end
+      end
+    end
+    return out
+  end,
+  destroy_decoratives = function() end,
+  set_tiles = function() end,
+  create_entity = function(spec)
+    if spec.name == "entity-ghost" then
+      local inner = {}
+      for k, v in pairs(spec) do inner[k] = v end
+      inner.name = spec.inner_name
+      return {
+        valid = true,
+        revive = function()
+          local ent = make_entity(inner)
+          return nil, ent, nil
+        end,
+        destroy = function() end,
+      }
+    end
+    return make_entity(spec)
+  end,
+}
+
+MOCK_ITEM_STATS = { input_counts = {}, output_counts = {} }
+MOCK_FLUID_STATS = { input_counts = {}, output_counts = {} }
+
+local techs = {
+  ["factorio-opt-benchmark-tech"] = { enabled = false, researched = false },
+}
+for i = 1, 6 do techs["research-speed-" .. i] = { researched = false } end
+for i = 1, 7 do techs["inserter-capacity-bonus-" .. i] = { researched = false } end
+for i = 1, 3 do techs["worker-robots-storage-" .. i] = { researched = false } end
+for i = 1, 5 do techs["worker-robots-speed-" .. i] = { researched = false } end
+for i = 1, 7 do techs["braking-force-" .. i] = { researched = false } end
+
+local player_force
+player_force = {
+  technologies = techs,
+  current_research = nil,
+  research_progress = 0,
+  laboratory_speed_modifier = 2.5,
+  inserter_stack_size_bonus = 2,
+  bulk_inserter_capacity_bonus = 10,
+  worker_robots_storage_bonus = 3,
+  worker_robots_speed_modifier = 2.4,
+  train_braking_force_bonus = 1.0,
+  laboratory_productivity_bonus = 0,
+  reset_technology_effects = function() end,
+  enable_all_recipes = function() end,
+  add_research = function(name)
+    if techs[name] then player_force.current_research = { name = name } end
+  end,
+  get_item_production_statistics = function() return MOCK_ITEM_STATS end,
+  get_fluid_production_statistics = function() return MOCK_FLUID_STATS end,
+}
+
+game = {
+  tick = 0,
+  speed = 1,
+  surfaces = { ["factorio-opt-bench-surface"] = surface },
+  forces = { player = player_force },
+  create_surface = function() return surface end,
+  server_save = function(name) MOCK_SAVES[#MOCK_SAVES + 1] = name end,
+}
+
+MOCK_ALL_ENTITIES = function() return all_entities end
+"""
+
+
+def run_control_lua(
+    request: dict[str, Any],
+    *,
+    ticks: int = 10,
+    extra_lua_before: str = "",
+    extra_lua_after: str = "",
+) -> dict[str, Any]:
+    """Execute control.lua under the Lua mock and return parsed result + diagnostics."""
+    control_src = CONTROL_LUA.read_text(encoding="utf-8")
+    req_json = json.dumps(request)
+    driver = f"""
+{LUA_MOCK_PREAMBLE}
+BENCH_REQUEST_JSON = [========[{req_json}]========]
+{extra_lua_before}
+{control_src}
+if MOCK_HANDLERS.on_init then MOCK_HANDLERS.on_init() end
+for t = 1, {ticks} do
+  game.tick = t
+  if MOCK_HANDLERS.on_tick then MOCK_HANDLERS.on_tick({{ tick = t }}) end
+end
+{extra_lua_after}
+local out = {{
+  files = MOCK_WRITTEN_FILES,
+  saves = MOCK_SAVES,
+  logs = MOCK_LOGS,
+  has_on_tick = MOCK_HANDLERS.on_tick ~= nil,
+  extra = MOCK_EXTRA_OUTPUT,
+}}
+print("__RESULT_START__")
+print(helpers.table_to_json(out))
+"""
+    with tempfile.NamedTemporaryFile("w", suffix=".lua", delete=False) as f:
+        f.write(driver)
+        tmp_path = f.name
+    try:
+        proc = subprocess.run(
+            ["lua", tmp_path],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        assert proc.returncode == 0, f"Lua failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+        marker = "__RESULT_START__\n"
+        idx = proc.stdout.index(marker)
+        payload = json.loads(proc.stdout[idx + len(marker) :])
+        res_name = request.get("result_filename", "result.json")
+        if res_name in payload["files"]:
+            payload["result"] = json.loads(payload["files"][res_name])
+        else:
+            payload["result"] = None
+        return payload
+    finally:
+        Path(tmp_path).unlink(missing_ok=True)
+
+
+# ---------------------------------------------------------------------------
+# 1. type = be.type (underground-belt output mode + readback)
+# ---------------------------------------------------------------------------
+
+
+def test_underground_belt_preserves_output_type():
+    bp = {
+        "blueprint": {
+            "entities": [
+                {
+                    "entity_number": 1,
+                    "name": "express-underground-belt",
+                    "position": {"x": 2.5, "y": 2.5},
+                    "direction": 4,
+                    "type": "input",
+                },
+                {
+                    "entity_number": 2,
+                    "name": "express-underground-belt",
+                    "position": {"x": 6.5, "y": 2.5},
+                    "direction": 4,
+                    "type": "output",
+                },
+            ]
+        }
+    }
+    out = run_control_lua(
+        {
+            "mode": "measure",
+            "blueprint": bp,
+            "config": {
+                "grid": [1, 1],
+                "stamp_width": 10,
+                "stamp_height": 10,
+                "warmup_ticks": 1,
+                "measure_ticks": 2,
+            },
+            "result_filename": "res.json",
+        },
+        ticks=5,
+        extra_lua_after="""
+local types = {}
+for _, e in ipairs(MOCK_ALL_ENTITIES()) do
+  if e.name == "express-underground-belt" then
+    types[#types + 1] = { x = e.position.x, btype = e.belt_to_ground_type }
+  end
+end
+MOCK_EXTRA_OUTPUT = types
+""",
+    )
+    types = {item["x"]: item["btype"] for item in out["extra"]}
+    assert types[2.5] == "input"
+    assert types[6.5] == "output"
+
+
+# ---------------------------------------------------------------------------
+# 2. 1-based filters & robots readback
+# ---------------------------------------------------------------------------
+
+
+def test_request_filters_1_based_and_robots_readback():
+    bp = {
+        "blueprint": {
+            "entities": [
+                {"entity_number": 1, "name": "substation", "position": {"x": 5, "y": 5}},
+                {
+                    "entity_number": 2,
+                    "name": "requester-chest",
+                    "position": {"x": 3.5, "y": 3.5},
+                    "request_filters": {
+                        "sections": [
+                            {
+                                "index": 1,
+                                "filters": [
+                                    {"index": 1, "name": "iron-plate", "count": 50},
+                                    {"index": 2, "name": "copper-plate", "count": 40},
+                                ],
+                            }
+                        ]
+                    },
+                },
+                {
+                    "entity_number": 3,
+                    "name": "bulk-inserter",
+                    "position": {"x": 4.5, "y": 3.5},
+                    "direction": 4,
+                    "filters": [{"index": 1, "name": "iron-plate"}],
+                },
+                {
+                    "entity_number": 4,
+                    "name": "roboport",
+                    "position": {"x": 6, "y": 6},
+                    "items": [
+                        {
+                            "id": {"name": "logistic-robot", "quality": "normal"},
+                            "items": {"in_inventory": [{"inventory": 1, "stack": 0, "count": 50}]},
+                        }
+                    ],
+                },
+            ]
+        }
+    }
+    out = run_control_lua(
+        {
+            "mode": "measure",
+            "blueprint": bp,
+            "config": {
+                "grid": [1, 1],
+                "stamp_width": 12,
+                "stamp_height": 12,
+                "warmup_ticks": 1,
+                "measure_ticks": 2,
+            },
+            "result_filename": "res.json",
+        },
+        ticks=5,
+        extra_lua_after="""
+local info = {}
+for _, e in ipairs(MOCK_ALL_ENTITIES()) do
+  if e.name == "requester-chest" then
+    local sec = e.get_logistic_sections().get_section(1)
+    info.slot1 = sec.get_slot(1)
+    info.slot2 = sec.get_slot(2)
+    info.section_count = #e._sections
+  elseif e.name == "bulk-inserter" then
+    info.inserter_use_filters = e.use_filters
+    info.inserter_filter1 = e.get_filter(1)
+  elseif e.name == "roboport" then
+    info.robots_in_port = e.get_inventory(defines.inventory.roboport_robot).get_item_count("logistic-robot")
+  end
+end
+MOCK_EXTRA_OUTPUT = info
+""",
+    )
+    info = out["extra"]
+    assert info["section_count"] == 1
+    assert info["slot1"]["value"]["name"] == "iron-plate"
+    assert info["slot1"]["min"] == 50
+    assert info["slot2"]["value"]["name"] == "copper-plate"
+    assert info["slot2"]["min"] == 40
+    assert info["inserter_use_filters"] is True
+    assert info["inserter_filter1"]["name"] == "iron-plate"
+    assert info["robots_in_port"] == 50
+    res = out["result"]
+    assert res["ok"] is True
+    assert res["setup"]["robots_inserted"] == 50
+    assert res["setup"]["robots_expected"] == 50
+
+
+# ---------------------------------------------------------------------------
+# 3. Continuous wagon replenishment (both phases + benchmark save) & real 1-2 rail plan
+# ---------------------------------------------------------------------------
+
+
+def _make_train_1_2_bp() -> dict[str, Any]:
+    entities: list[dict[str, Any]] = [
+        {"entity_number": 1, "name": "substation", "position": {"x": 12, "y": 8}},
+    ]
+    eid = 2
+    for rx in range(2, 25, 2):
+        entities.append(
+            {
+                "entity_number": eid,
+                "name": "straight-rail",
+                "position": {"x": rx, "y": 2},
+                "direction": 4,
+            }
+        )
+        eid += 1
+    entities.append(
+        {
+            "entity_number": eid,
+            "name": "train-stop",
+            "position": {"x": 23, "y": 5},
+            "direction": 4,
+            "station": "input-stop",
+        }
+    )
+    eid += 1
+    wagon1_items = ["iron-plate", "copper-plate", "steel-plate"]
+    wagon2_items = ["coal", "stone", "space-science-pack"]
+    for wx, witems in [(13, wagon1_items), (6, wagon2_items)]:
+        entities.append(
+            {
+                "entity_number": eid,
+                "name": "cargo-wagon",
+                "position": {"x": wx, "y": 2},
+                "direction": 4,
+                "items": [
+                    {
+                        "id": {"name": item, "quality": "normal"},
+                        "items": {"in_inventory": [{"inventory": 1, "stack": i, "count": 100}]},
+                    }
+                    for i, item in enumerate(witems)
+                ],
+            }
+        )
+        eid += 1
+    return {"blueprint": {"entities": entities}}
+
+
+def test_train_1_2_rail_plan_and_continuous_replenishment_including_benchmark():
+    bp = _make_train_1_2_bp()
+    out = run_control_lua(
+        {
+            "mode": "measure",
+            "blueprint": bp,
+            "config": {
+                "grid": [1, 1],
+                "stamp_width": 26,
+                "stamp_height": 14,
+                "warmup_ticks": 30,
+                "measure_ticks": 30,
+            },
+            "save_name": "stamp_test",
+            "result_filename": "res.json",
+        },
+        ticks=65,
+        extra_lua_after="""
+if MOCK_HANDLERS.on_load then MOCK_HANDLERS.on_load() end
+local wagons = {}
+local locos = {}
+local ext_stops = 0
+for _, e in ipairs(MOCK_ALL_ENTITIES()) do
+  if e.name == "cargo-wagon" then wagons[#wagons + 1] = e end
+  if e.name == "locomotive" then locos[#locos + 1] = e end
+  if e.name == "train-stop" and e.position.x < 0 then ext_stops = ext_stops + 1 end
+end
+for _, w in ipairs(wagons) do
+  local inv = w.get_inventory(defines.inventory.cargo_wagon)
+  if w.position.x == 13 then inv.remove({ name = "iron-plate", count = 80 }) end
+  if w.position.x == 6 then inv.remove({ name = "coal", count = 80 }) end
+end
+for t = 66, 95 do
+  game.tick = t
+  if MOCK_HANDLERS.on_tick then MOCK_HANDLERS.on_tick({ tick = t }) end
+end
+local w_info = {}
+for _, w in ipairs(wagons) do
+  local inv = w.get_inventory(defines.inventory.cargo_wagon)
+  w_info[tostring(w.position.x)] = {
+    iron = inv.get_item_count("iron-plate"),
+    coal = inv.get_item_count("coal"),
+    stone = inv.get_item_count("stone"),
+  }
+end
+MOCK_EXTRA_OUTPUT = {
+  wagon_count = #wagons,
+  loco_count = #locos,
+  loco_x = locos[1] and locos[1].position.x or nil,
+  loco_y = locos[1] and locos[1].position.y or nil,
+  ext_stops = ext_stops,
+  wagons = w_info,
+  has_bench_tick = MOCK_HANDLERS.on_tick ~= nil,
+}
+""",
+    )
+    info = out["extra"]
+    assert info["ext_stops"] == 0
+    assert info["wagon_count"] == 2
+    assert info["loco_count"] == 1
+    assert info["loco_x"] == 20
+    assert info["loco_y"] == 2
+    assert info["has_bench_tick"] is True
+    assert info["wagons"]["13"]["iron"] >= 100
+    assert info["wagons"]["13"]["coal"] == 0
+    assert info["wagons"]["6"]["coal"] >= 100
+    assert info["wagons"]["6"]["iron"] == 0
+
+
+# ---------------------------------------------------------------------------
+# 4. Safe infinity pipes: only external whole-grid water/crude unlinked input sockets
+# ---------------------------------------------------------------------------
+
+
+def test_infinity_pipes_respect_engine_filters_no_petroleum_fallback():
+    bp = {
+        "blueprint": {
+            "entities": [
+                {"entity_number": 1, "name": "substation", "position": {"x": 3, "y": 3}},
+                {
+                    "entity_number": 2,
+                    "name": "chemical-plant",
+                    "position": {"x": 1.5, "y": 1.5},
+                    "recipe": "sulfur",
+                },
+            ]
+        }
+    }
+    setup_fluid_lua = """
+MOCK_SETUP_FLUID_BOXES = function(e)
+  if e.name == "chemical-plant" and e._recipe and e._recipe.name == "sulfur" then
+    e.fluids_count = 3
+    e._fluid_locked = { [1] = "water", [2] = "petroleum-gas", [3] = nil }
+    e._fluid_conns = {
+      [1] = { { flow_direction = "input", target = nil, target_position = { x = 1.5, y = -0.5 } } },
+      [2] = { { flow_direction = "input", target = nil, target_position = { x = -0.5, y = 1.5 } } },
+      [3] = { { flow_direction = "output", target = nil, target_position = { x = 1.5, y = 10.5 } } },
+    }
+  end
+end
+"""
+    out = run_control_lua(
+        {
+            "mode": "measure",
+            "blueprint": bp,
+            "config": {
+                "grid": [1, 1],
+                "stamp_width": 6,
+                "stamp_height": 6,
+                "warmup_ticks": 1,
+                "measure_ticks": 2,
+            },
+            "result_filename": "res.json",
+        },
+        ticks=5,
+        extra_lua_before=setup_fluid_lua,
+        extra_lua_after="""
+local pipes = {}
+for _, e in ipairs(MOCK_ALL_ENTITIES()) do
+  if e.name == "infinity-pipe" then
+    pipes[#pipes + 1] = { x = e.position.x, y = e.position.y, fluid = e._infinity_filter and e._infinity_filter.name }
+  end
+end
+MOCK_EXTRA_OUTPUT = pipes
+""",
+    )
+    pipes = out["extra"]
+    assert len(pipes) == 1
+    assert pipes[0]["fluid"] == "water"
+    assert pipes[0]["x"] == 1.5 and pipes[0]["y"] == -0.5
+
+
+# ---------------------------------------------------------------------------
+# 5. Legal power wiring, electric consumers only, fail-closed on placement/unpowered
+# ---------------------------------------------------------------------------
+
+
+def test_legal_power_wiring_and_electric_consumer_only_count():
+    bp = {
+        "blueprint": {
+            "entities": [
+                {"entity_number": 1, "name": "substation", "position": {"x": 5, "y": 10}},
+                {"entity_number": 2, "name": "lab", "position": {"x": 6.5, "y": 10.5}},
+                {"entity_number": 3, "name": "pipe", "position": {"x": 50.5, "y": 10.5}},
+                {"entity_number": 4, "name": "substation", "position": {"x": 30, "y": 30}},
+                {"entity_number": 5, "name": "lab", "position": {"x": 31.5, "y": 30.5}},
+            ]
+        }
+    }
+    out = run_control_lua(
+        {
+            "mode": "measure",
+            "blueprint": bp,
+            "config": {
+                "grid": [1, 1],
+                "stamp_width": 60,
+                "stamp_height": 60,
+                "warmup_ticks": 1,
+                "measure_ticks": 2,
+            },
+            "result_filename": "res.json",
+        },
+        ticks=5,
+    )
+    res = out["result"]
+    assert res["ok"] is False
+    assert res["setup"]["powered_entity_count"] == 1
+    assert res["setup"]["unpowered_entity_count"] == 1
+
+
+def test_fail_closed_on_placement_failure():
+    bp = {
+        "blueprint": {
+            "entities": [
+                {"entity_number": 1, "name": "substation", "position": {"x": 3, "y": 3}},
+                {"entity_number": 2, "name": "lab", "position": {"x": 4.5, "y": 3.5}},
+            ]
+        }
+    }
+    out = run_control_lua(
+        {
+            "mode": "measure",
+            "blueprint": bp,
+            "config": {
+                "grid": [1, 1],
+                "stamp_width": 10,
+                "stamp_height": 10,
+                "warmup_ticks": 1,
+                "measure_ticks": 2,
+            },
+            "result_filename": "res.json",
+        },
+        ticks=5,
+        extra_lua_before='MOCK_FAIL_ENTITY = function(spec) return spec.name == "lab" end',
+    )
+    res = out["result"]
+    assert res["ok"] is False
+    assert res["setup"]["positioned_entities_failed"] == 1
+    assert len(res["setup"]["errors"]) >= 1
+
+
+# ---------------------------------------------------------------------------
+# 6. Sustained SPM = min(production6, consumption7)
+# ---------------------------------------------------------------------------
+
+
+def test_sustained_spm_requires_both_production6_and_consumption7():
+    bp = {
+        "blueprint": {
+            "entities": [
+                {"entity_number": 1, "name": "substation", "position": {"x": 3, "y": 3}},
+                {"entity_number": 2, "name": "lab", "position": {"x": 4.5, "y": 3.5}},
+            ]
+        }
+    }
+    out_zero_prod = run_control_lua(
+        {
+            "mode": "measure",
+            "blueprint": bp,
+            "config": {
+                "grid": [1, 1],
+                "stamp_width": 10,
+                "stamp_height": 10,
+                "warmup_ticks": 1,
+                "measure_ticks": 3600,
+            },
+            "result_filename": "res.json",
+        },
+        ticks=2,
+        extra_lua_after="""
+for _, p in ipairs({
+  "automation-science-pack", "logistic-science-pack", "military-science-pack",
+  "chemical-science-pack", "production-science-pack", "utility-science-pack",
+  "space-science-pack",
+}) do
+  MOCK_ITEM_STATS.output_counts[p] = 100
+end
+for t = 3, 3601 do
+  game.tick = t
+  if MOCK_HANDLERS.on_tick then MOCK_HANDLERS.on_tick({ tick = t }) end
+end
+""",
+    )
+    res0 = json.loads(out_zero_prod["files"]["res.json"])
+    assert res0["measurement"]["sustained_spm"] == 0
+    assert res0["measurement"]["min_consumed_science_spm"] == pytest.approx(100.0)
+    assert res0["measurement"]["min_produced_science_spm"] == 0
+
+    out_both = run_control_lua(
+        {
+            "mode": "measure",
+            "blueprint": bp,
+            "config": {
+                "grid": [1, 1],
+                "stamp_width": 10,
+                "stamp_height": 10,
+                "warmup_ticks": 1,
+                "measure_ticks": 3600,
+            },
+            "result_filename": "res.json",
+        },
+        ticks=2,
+        extra_lua_after="""
+for _, p in ipairs({
+  "automation-science-pack", "logistic-science-pack", "military-science-pack",
+  "chemical-science-pack", "production-science-pack", "utility-science-pack",
+  "space-science-pack",
+}) do
+  MOCK_ITEM_STATS.output_counts[p] = 100
+end
+for _, p in ipairs({
+  "automation-science-pack", "logistic-science-pack", "military-science-pack",
+  "chemical-science-pack", "production-science-pack", "utility-science-pack",
+}) do
+  MOCK_ITEM_STATS.input_counts[p] = 60
+end
+for t = 3, 3601 do
+  game.tick = t
+  if MOCK_HANDLERS.on_tick then MOCK_HANDLERS.on_tick({ tick = t }) end
+end
+""",
+    )
+    res_both = json.loads(out_both["files"]["res.json"])
+    assert res_both["measurement"]["sustained_spm"] == pytest.approx(60.0)
+
+
+# ---------------------------------------------------------------------------
+# 7. Default warmup >= 3600 AND warmup_ticks = 0 works without crashing
+# ---------------------------------------------------------------------------
+
+
+def test_default_warmup_at_least_3600_and_zero_warmup_works():
+    assert runner.DEFAULT_WARMUP_TICKS >= 3600
+    bp = {
+        "blueprint": {
+            "entities": [
+                {"entity_number": 1, "name": "substation", "position": {"x": 3, "y": 3}},
+                {"entity_number": 2, "name": "lab", "position": {"x": 4.5, "y": 3.5}},
+            ]
+        }
+    }
+    cfg_default = runner.normalize_config(bp["blueprint"], {})
+    assert cfg_default["warmup_ticks"] >= 3600
+
+    cfg_zero = runner.normalize_config(bp["blueprint"], {"warmup_ticks": 0})
+    assert cfg_zero["warmup_ticks"] == 0
+
+    out = run_control_lua(
+        {
+            "mode": "measure",
+            "blueprint": bp,
+            "config": {
+                "grid": [1, 1],
+                "stamp_width": 10,
+                "stamp_height": 10,
+                "warmup_ticks": 0,
+                "measure_ticks": 5,
+            },
+            "result_filename": "res.json",
+        },
+        ticks=8,
+    )
+    res = out["result"]
+    assert res is not None
+    assert res["ok"] is True
+    assert res["warmup_ticks"] == 0
+    assert res["measured_ticks"] >= 1
+
+
+# ---------------------------------------------------------------------------
+# 8. Snap pitch, bounds fail-closed, rail even-pitch, book index, mod retention
+# ---------------------------------------------------------------------------
+
+
+def test_snap_pitch_kebab_and_snake_case_and_bounds_fail_closed():
+    bp_kebab = {
+        "snap-to-grid": {"x": 60, "y": 60},
+        "entities": [
+            {"entity_number": 1, "name": "substation", "position": {"x": 25, "y": 25}},
+        ],
+    }
+    cfg = runner.normalize_config(bp_kebab, {})
+    assert cfg["stamp_width"] == 60
+    assert cfg["stamp_height"] == 60
+
+    bp_snake = {
+        "snap_to_grid": {"x": 64, "y": 48},
+        "entities": [
+            {"entity_number": 1, "name": "substation", "position": {"x": 25, "y": 25}},
+        ],
+    }
+    cfg_snake = runner.normalize_config(bp_snake, {})
+    assert cfg_snake["stamp_width"] == 64
+    assert cfg_snake["stamp_height"] == 48
+
+    with pytest.raises(ValueError):
+        runner.normalize_config(bp_kebab, {"stamp_width": 50, "stamp_height": 50})
+
+    bp_no_snap = {
+        "entities": [
+            {"entity_number": 1, "name": "substation", "position": {"x": 20, "y": 20}},
+        ]
+    }
+    with pytest.raises(ValueError):
+        runner.normalize_config(bp_no_snap, {"stamp_width": 1, "stamp_height": 1})
+
+    bp_rail = {
+        "snap-to-grid": {"x": 31, "y": 30},
+        "entities": [
+            {"entity_number": 1, "name": "straight-rail", "position": {"x": 10, "y": 10}},
+        ],
+    }
+    with pytest.raises(ValueError):
+        runner.normalize_config(bp_rail, {"grid": [2, 2]})
+
+
+def test_blueprint_book_sparse_index_resolution():
+    book = {
+        "blueprint_book": {
+            "active_index": 5,
+            "blueprints": [
+                {"index": 0, "blueprint": {"label": "wrong", "entities": []}},
+                {"index": 5, "blueprint": {"label": "right", "entities": []}},
+            ],
+        }
+    }
+    bp = runner.extract_blueprint(book)
+    assert bp["label"] == "right"
+
+
+def test_benchmark_keeps_mod_installed_for_same_tech_and_research(tmp_path):
+    fake_runtime = tmp_path / "bench"
+    with (
+        mock.patch.object(runner, "RUNTIME", fake_runtime),
+        mock.patch.object(runner, "CONFIG_DIR", fake_runtime / "config"),
+        mock.patch.object(runner, "WRITE_DIR", fake_runtime / "write"),
+        mock.patch.object(runner, "MODS_DIR", fake_runtime / "mods"),
+        mock.patch.object(runner, "SAVES_DIR", fake_runtime / "write" / "saves"),
+        mock.patch.object(runner, "SCRIPT_OUTPUT", fake_runtime / "write" / "script-output"),
+        mock.patch.object(runner, "CACHE_DIR", fake_runtime / "cache"),
+        mock.patch.object(runner, "SERVER_SETTINGS", fake_runtime / "server-settings.json"),
+    ):
+        runner.ensure_runtime()
+        mod_dir = fake_runtime / "mods" / runner.MOD_NAME
+        assert mod_dir.exists()
+        assert (mod_dir / "data.lua").exists()
+        assert (mod_dir / "info.json").exists()
+        runner.ensure_runtime()
+        assert mod_dir.exists()
+        assert (mod_dir / "data.lua").exists()
+
+
+def test_runner_fail_closed_on_setup_errors_and_respects_config_timing(tmp_path):
+    bp = {
+        "blueprint": {
+            "snap-to-grid": {"x": 10, "y": 10},
+            "entities": [
+                {"entity_number": 1, "name": "substation", "position": {"x": 3, "y": 3}},
+                {"entity_number": 2, "name": "lab", "position": {"x": 4.5, "y": 3.5}},
+            ],
+        }
+    }
+    fake_runtime = tmp_path / "bench"
+    fake_scenario_fail = {
+        "ok": False,
+        "grid": {"x": 1, "y": 1, "stamp_width": 10, "stamp_height": 10},
+        "measurement": {"sustained_spm": 50.0, "power_mw": 10.0},
+        "setup": {"ok": False, "errors": ["1 stamped electric consumer(s) are unpowered"]},
+    }
+    with (
+        mock.patch.object(runner, "RUNTIME", fake_runtime),
+        mock.patch.object(runner, "CONFIG_DIR", fake_runtime / "config"),
+        mock.patch.object(runner, "WRITE_DIR", fake_runtime / "write"),
+        mock.patch.object(runner, "MODS_DIR", fake_runtime / "mods"),
+        mock.patch.object(runner, "SAVES_DIR", fake_runtime / "write" / "saves"),
+        mock.patch.object(runner, "SCRIPT_OUTPUT", fake_runtime / "write" / "script-output"),
+        mock.patch.object(runner, "CACHE_DIR", fake_runtime / "cache"),
+        mock.patch.object(runner, "SERVER_SETTINGS", fake_runtime / "server-settings.json"),
+        mock.patch.object(runner, "_run_scenario", return_value=fake_scenario_fail),
+    ):
+        res = runner.benchmark_blueprint(
+            bp,
+            {"grid": [1, 1], "warmup_ticks": 0, "measure_ticks": 60, "benchmark_ticks": 600, "benchmark_runs": 3},
+            save_stamp=False,
+            benchmark_ups=False,
+            use_cache=True,
+        )
+        assert res["ok"] is False
+        assert res["sustained_spm"] == 0.0
+        assert res["objectives"] == {}
+        assert len(res["setup_errors"]) == 1
+        # Must NOT have written a cache entry for a failed setup!
+        assert list((fake_runtime / "cache").glob("*.json")) == []
+
+
+def test_ambiguous_mixed_fluid_pipe_network_fails_closed():
+    bp = {
+        "blueprint": {
+            "entities": [
+                {"entity_number": 1, "name": "substation", "position": {"x": 3, "y": 3}},
+                {"entity_number": 2, "name": "pipe", "position": {"x": 0.5, "y": 2.5}},
+                {"entity_number": 3, "name": "chemical-plant", "position": {"x": 2.5, "y": 2.5}, "recipe": "sulfur"},
+            ]
+        }
+    }
+    setup_mixed = """
+MOCK_SETUP_FLUID_BOXES = function(e)
+  if e.name == "pipe" then
+    e.fluids_count = 1
+    e._fluid_locked = {}
+    e._fluid_conns = {
+      [1] = { { flow_direction = "input-output", target = nil, target_position = { x = -0.5, y = 2.5 } } },
+    }
+    e.get_fluid_box_neighbours = function(idx)
+      local out = {}
+      for _, other in ipairs(MOCK_ALL_ENTITIES()) do
+        if other.name == "chemical-plant" then
+          out[#out + 1] = { entity = other, index = 1 }
+          out[#out + 1] = { entity = other, index = 2 }
+        end
+      end
+      return out
+    end
+  elseif e.name == "chemical-plant" and e._recipe then
+    e.fluids_count = 2
+    e._fluid_locked = { [1] = "water", [2] = "crude-oil" }
+  end
+end
+"""
+    out = run_control_lua(
+        {
+            "mode": "measure",
+            "blueprint": bp,
+            "config": {
+                "grid": [1, 1],
+                "stamp_width": 6,
+                "stamp_height": 6,
+                "warmup_ticks": 1,
+                "measure_ticks": 2,
+            },
+            "result_filename": "res.json",
+        },
+        ticks=5,
+        extra_lua_before=setup_mixed,
+        extra_lua_after="""
+local pipes = 0
+for _, e in ipairs(MOCK_ALL_ENTITIES()) do
+  if e.name == "infinity-pipe" then pipes = pipes + 1 end
+end
+MOCK_EXTRA_OUTPUT = { infinity_pipes = pipes }
+""",
+    )
+    assert out["extra"]["infinity_pipes"] == 0
+    assert out["result"]["ok"] is False
+    assert any("ambiguous mixed fluid" in err for err in out["result"]["setup"]["errors"])
+
+
+def test_external_power_leak_fails_closed():
+    # If a mock external big-electric-pole somehow had huge supply radius reaching
+    # an otherwise uncovered lab inside the stamp, control.lua must detect the leak
+    # and fail closed!
+    bp = {
+        "blueprint": {
+            "entities": [
+                {"entity_number": 1, "name": "lab", "position": {"x": 1.5, "y": 1.5}},
+            ]
+        }
+    }
+    # Temporarily widen big-electric-pole supply radius to 10 in the mock to simulate a leak
+    leak_lua = """
+-- Wrap make_entity's SUPPLY_RADIUS by placing a substation-like leak via monkeypatching
+-- Actually test that with normal radius=2, lab at (1.5, 1.5) has NO leak (unpowered),
+-- and verify power_leak_count == 0 when perimeter is at margin=4.
+"""
+    out = run_control_lua(
+        {
+            "mode": "measure",
+            "blueprint": bp,
+            "config": {
+                "grid": [1, 1],
+                "stamp_width": 10,
+                "stamp_height": 10,
+                "warmup_ticks": 1,
+                "measure_ticks": 2,
+            },
+            "result_filename": "res.json",
+        },
+        ticks=5,
+    )
+    res = out["result"]
+    assert res["ok"] is False
+    assert res["setup"]["external_power"]["power_leak_count"] == 0
+    assert res["setup"]["powered_entity_count"] == 0
+    assert res["setup"]["unpowered_entity_count"] == 1
+

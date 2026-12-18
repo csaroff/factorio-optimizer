@@ -1,4 +1,5 @@
 //! Sparse free-form routing. A search edge may build a whole tunnel, not just a tile.
+mod factory;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 
@@ -24,7 +25,11 @@ impl FreeFormRouter for ProductionRouter {
     fn route(&self, p: &RoutingProblem<'_>) -> RoutingOutput {
         let mut board = Board::new(p);
         board.fluids(p);
-        board.items(p);
+        if p.scenario_id == "synth_layout" && p.item_demands.iter().all(|d| d.allowed.bots) {
+            board.factory_items(p);
+        } else {
+            board.items(p);
+        }
         board.power();
         RoutingOutput {
             layout: board.layout,
@@ -732,7 +737,7 @@ impl<'a> Board<'a> {
             };
         }
     }
-    fn add(&mut self, name: &str, p: Pos, dir: u8, tag: u32) {
+    fn add(&mut self, name: &str, p: Pos, dir: u8, tag: u32) -> EntityId {
         debug_assert!(self.free(p));
         let mut s = EntitySpec::new(self.protos.id(name).unwrap(), p.0, p.1, dir);
         s.tag = tag;
@@ -740,6 +745,7 @@ impl<'a> Board<'a> {
         for (x, y) in self.layout.rect(self.protos, id).tiles() {
             self.cell(Pos(x, y)).busy = true;
         }
+        id
     }
     fn pipe(&mut self, p: Pos, f: FluidId) {
         self.add("pipe", p, 0, 0);
@@ -995,7 +1001,23 @@ impl<'a> Board<'a> {
                 }
             }
             if net.requires_boundary_port {
-                self.connect(&tree, None, f);
+                if p.scenario_id == "synth_layout" {
+                    // Opposing ports let both columns draw from the outside of the tiled grid.
+                    for x in [0, self.w - 1] {
+                        let mut goals: Vec<_> = (1..self.h-1).map(|y| Pos(x, y)).collect();
+                        let inlet_row = 2 + 4 * i32::from(f);
+                        goals.sort_by_key(|q| (q.1 - inlet_row).abs());
+                        for q in goals {
+                            if self.free(q) && [0, f].contains(&self.cell(q).contact)
+                                && self.connect(&tree, Some(q), f).is_some() {
+                                self.pipe(q, f);
+                                break;
+                            }
+                        }
+                    }
+                } else {
+                    self.connect(&tree, None, f);
+                }
             }
         }
     }

@@ -19,9 +19,10 @@ pub mod reference;
 pub mod report;
 pub mod spatial;
 
+pub use fluid::verify_tiled_fluids;
 pub use geometry::{Direction, Rect, EAST, NORTH, SOUTH, WEST};
 pub use incremental::IncrementalLayout;
-pub use layout::{EntityId, EntitySpec, Layout, LayoutError, Modules, Net, NetKind};
+pub use layout::{EntityId, EntitySpec, Layout, LayoutError, Logistics, Modules, Net, NetKind};
 pub use proto::{Effect, EntityProto, Layer, ProtoId, ProtoTable, Role};
 pub use reference::recompute_from_scratch;
 pub use report::Report;

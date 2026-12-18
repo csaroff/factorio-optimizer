@@ -24,6 +24,12 @@ use factorio_layout::layout::{EntityId, FluidId};
 use factorio_layout::{IncrementalLayout, Layout, ProtoTable, Role};
 use serde::{Deserialize, Serialize};
 
+mod strict;
+pub use strict::verify_factory_routes;
+
+#[cfg(test)]
+mod tests;
+
 /// Tag bit 0 on underground belts: `0` = input (goes underground), `1` = output (emerges).
 pub const UNDERGROUND_OUTPUT_TAG: u32 = 1;
 
@@ -183,6 +189,10 @@ pub struct ScenarioGrade {
     pub item_required_ips: f64,
     pub item_delivered_ips: f64,
     pub item_throughput_pct: f64,
+    #[serde(default)]
+    pub min_demand_fraction: f64,
+    #[serde(default)]
+    pub bottleneck_demand: Option<String>,
     pub di_ips: f64,
     pub belt_ips: f64,
     pub bot_ips: f64,
@@ -860,6 +870,8 @@ pub fn verify_routed_layout(
         item_required_ips: total_req_ips,
         item_delivered_ips: total_deliv_ips,
         item_throughput_pct,
+        min_demand_fraction: (item_throughput_pct / 100.0).clamp(0.0, 1.0),
+        bottleneck_demand: None,
         di_ips: total_di_ips,
         belt_ips: total_belt_ips,
         bot_ips: total_bot_ips,

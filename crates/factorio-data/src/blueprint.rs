@@ -465,6 +465,8 @@ pub struct BlueprintEntity {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bar: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_filters: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filters: Option<Vec<EntityFilter>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connections: Option<Value>,
@@ -587,11 +589,26 @@ pub struct Blueprint {
     pub wires: Vec<Wire>,
     #[serde(default)]
     pub version: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "snap-to-grid",
+        alias = "snap_to_grid",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub snap_to_grid: Option<GridSize>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "absolute-snapping",
+        alias = "absolute_snapping",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub absolute_snapping: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "position-relative-to-grid",
+        alias = "position_relative_to_grid",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub position_relative_to_grid: Option<Position>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,

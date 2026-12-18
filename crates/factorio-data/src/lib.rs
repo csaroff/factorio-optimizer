@@ -704,14 +704,17 @@ mod tests {
         assert_eq!(json["blueprint"]["label"], "Complex 2.0 Stamp");
         assert_eq!(json["blueprint"]["version"], FACTORIO_2_1_25_VERSION);
         assert_eq!(
-            json["blueprint"]["snap_to_grid"],
+            json["blueprint"]["snap-to-grid"],
             json!({"x": 1.0, "y": 1.0})
         );
-        assert_eq!(json["blueprint"]["absolute_snapping"], true);
+        assert_eq!(json["blueprint"]["absolute-snapping"], true);
         assert_eq!(
-            json["blueprint"]["position_relative_to_grid"],
+            json["blueprint"]["position-relative-to-grid"],
             json!({"x": 0.5, "y": 0.5})
         );
+        assert!(json["blueprint"].get("snap_to_grid").is_none());
+        assert!(json["blueprint"].get("absolute_snapping").is_none());
+        assert!(json["blueprint"].get("position_relative_to_grid").is_none());
         assert_eq!(json["blueprint"]["entities"][0]["entity_number"], 1);
         assert_eq!(json["blueprint"]["entities"][0]["direction"], 4);
         assert_eq!(
@@ -1023,5 +1026,44 @@ mod tests {
         assert_eq!(FACTORIO_2_0_0_VERSION, pack_factorio_version(2, 0, 0));
         assert!(FACTORIO_2_1_25_VERSION > FACTORIO_2_0_0_VERSION);
         assert_eq!(0x0002_0001_0019_0000u64, FACTORIO_2_1_25_VERSION);
+    }
+
+    #[test]
+    fn snap_fields_serialize_kebab_case_and_accept_snake_case_aliases() {
+        let legacy_snake = pack_payload(
+            &json!({
+                "blueprint": {
+                    "item": "blueprint",
+                    "version": FACTORIO_2_1_25_VERSION,
+                    "snap_to_grid": {"x": 60.0, "y": 48.0},
+                    "absolute_snapping": true,
+                    "position_relative_to_grid": {"x": 2.0, "y": 4.0},
+                    "entities": [
+                        {"entity_number": 1, "name": "pipe", "position": {"x": 5.5, "y": 6.5}}
+                    ]
+                }
+            })
+            .to_string(),
+        );
+        let decoded = Blueprint::decode(&legacy_snake).expect("legacy snake_case should decode");
+        assert_eq!(decoded.snap_to_grid, Some(Position::new(60.0, 48.0)));
+        assert_eq!(decoded.absolute_snapping, Some(true));
+        assert_eq!(
+            decoded.position_relative_to_grid,
+            Some(Position::new(2.0, 4.0))
+        );
+
+        // Re-encoding must emit canonical Factorio kebab-case keys.
+        let reencoded = decoded.encode();
+        let json = unpack_payload(&reencoded);
+        assert_eq!(json["blueprint"]["snap-to-grid"], json!({"x": 60.0, "y": 48.0}));
+        assert_eq!(json["blueprint"]["absolute-snapping"], true);
+        assert_eq!(
+            json["blueprint"]["position-relative-to-grid"],
+            json!({"x": 2.0, "y": 4.0})
+        );
+        assert!(json["blueprint"].get("snap_to_grid").is_none());
+        assert!(json["blueprint"].get("absolute_snapping").is_none());
+        assert!(json["blueprint"].get("position_relative_to_grid").is_none());
     }
 }

@@ -72,6 +72,19 @@ pub struct Net {
     pub members: Vec<EntityId>,
 }
 
+/// Per-entity executable logistics metadata (requests, robot fleet, filters,
+/// cargo inventory, and train-stop station name).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Logistics {
+    pub requests: Vec<(String, u32)>,
+    pub robots: u32,
+    pub filters: Vec<String>,
+    pub cargo: Vec<(String, u32)>,
+    pub station: Option<String>,
+    /// Optional chest inventory bar limit (number of unlocked slots) for fast back-pressure.
+    pub bar: Option<u32>,
+}
+
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum LayoutError {
     #[error("unknown prototype {0}")]
@@ -158,6 +171,8 @@ pub struct Layout {
     modules: Vec<Modules>,
     fluids: Vec<[FluidId; MAX_FLUIDBOXES]>,
     tag: Vec<u32>,
+    #[serde(default)]
+    logistics: Vec<Logistics>,
     free: Vec<EntityId>,
     len: usize,
     pub nets: Vec<Net>,
@@ -216,6 +231,14 @@ impl Layout {
     }
     pub fn tag(&self, id: EntityId) -> u32 {
         self.tag[id as usize]
+    }
+    #[inline]
+    pub fn logistics(&self, id: EntityId) -> &Logistics {
+        &self.logistics[id as usize]
+    }
+    #[inline]
+    pub fn logistics_mut(&mut self, id: EntityId) -> &mut Logistics {
+        &mut self.logistics[id as usize]
     }
     #[inline]
     pub fn rect(&self, protos: &ProtoTable, id: EntityId) -> Rect {
@@ -277,6 +300,7 @@ impl Layout {
         self.modules.push(s.modules);
         self.fluids.push(s.fluids);
         self.tag.push(s.tag);
+        self.logistics.push(Logistics::default());
         Ok((self.alive.len() - 1) as EntityId)
     }
 
@@ -290,12 +314,14 @@ impl Layout {
         self.modules[i] = s.modules;
         self.fluids[i] = s.fluids;
         self.tag[i] = s.tag;
+        self.logistics[i] = Logistics::default();
     }
 
     pub fn remove(&mut self, id: EntityId) -> Result<EntitySpec, LayoutError> {
         self.check(id)?;
         let spec = self.spec(id);
         self.alive[id as usize] = false;
+        self.logistics[id as usize] = Logistics::default();
         self.free.push(id);
         self.len -= 1;
         for net in &mut self.nets {
@@ -387,5 +413,43 @@ fn check_dir(allows_diagonal: bool, dir: Direction) -> Result<(), LayoutError> {
         Err(LayoutError::BadDirection(dir))
     } else {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod logistics_tests {
+    use super::*;
+    use crate::geometry::NORTH;
+    use crate::proto::ProtoTable;
+
+    #[test]
+    fn logistics_defaults_mutates_and_resets_on_slot_reuse() {
+        let protos = ProtoTable::base_2_0();
+        let pid = protos.id("requester-chest").expect("requester-chest");
+        let mut layout = Layout::new(10, 10);
+
+        let id0 = layout.insert(&protos, EntitySpec::new(pid, 1, 1, NORTH)).unwrap();
+        assert_eq!(layout.logistics(id0), &Logistics::default());
+
+        {
+            let log = layout.logistics_mut(id0);
+            log.requests.push(("iron-plate".to_string(), 200));
+            log.robots = 150;
+            log.filters.push("copper-plate".to_string());
+            log.cargo.push(("stone".to_string(), 100));
+            log.station = Some("Supply-1".to_string());
+        }
+        let cloned = layout.logistics(id0).clone();
+        assert_eq!(cloned.requests, vec![("iron-plate".to_string(), 200)]);
+        assert_eq!(cloned.robots, 150);
+        assert_eq!(cloned.filters, vec!["copper-plate".to_string()]);
+        assert_eq!(cloned.cargo, vec![("stone".to_string(), 100)]);
+        assert_eq!(cloned.station.as_deref(), Some("Supply-1"));
+
+        // Removing and reusing the slot must clear stale logistics metadata.
+        layout.remove(id0).unwrap();
+        let id_reused = layout.insert(&protos, EntitySpec::new(pid, 2, 2, NORTH)).unwrap();
+        assert_eq!(id_reused, id0);
+        assert_eq!(layout.logistics(id_reused), &Logistics::default());
     }
 }

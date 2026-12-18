@@ -9,6 +9,7 @@
 //!   2. `spm_per_gw`         (electrical efficiency)
 //!   3. `spm_per_inc_ms`     (UPS efficiency)
 
+mod contract;
 use std::collections::{HashMap, HashSet};
 
 use factorio_data::Catalog;
@@ -73,7 +74,8 @@ pub fn fluid_name_to_id(name: &str) -> Option<FluidId> {
     }
 }
 
-/// Exact Factorio 2.1 `(fluidbox_index, FluidId)` bindings for every fluid-using/producing recipe.
+/// Primary Factorio 2.1 `(fluidbox_index, FluidId)` bindings (one port per distinct fluid)
+/// used when generating routing endpoints for each fluid-using/producing recipe.
 pub fn recipe_fluid_bindings(recipe_name: &str) -> &'static [(usize, FluidId)] {
     match recipe_name {
         "advanced-oil-processing" => &[
@@ -100,6 +102,48 @@ pub fn recipe_fluid_bindings(recipe_name: &str) -> &'static [(usize, FluidId)] {
     }
 }
 
+/// Complete Factorio 2.1 `(fluidbox_index, FluidId)` port bindings including merged
+/// same-direction ports on chemical plants running 1-input or 1-output recipes.
+///
+/// In Factorio 2.0/2.1, a chemical plant with a single fluid input or output merges
+/// both input ports (`fb[0]`, `fb[1]`) or both output ports (`fb[2]`, `fb[3]`) into
+/// one shared fluidbox. Stamping every merged port prevents foreign pipes from
+/// touching the secondary port and mixing fluids in-engine.
+pub fn recipe_all_fluid_ports(recipe_name: &str) -> &'static [(usize, FluidId)] {
+    match recipe_name {
+        "heavy-oil-cracking" => &[
+            (0, FLUID_WATER),
+            (1, FLUID_HEAVY_OIL),
+            (2, FLUID_LIGHT_OIL),
+            (3, FLUID_LIGHT_OIL),
+        ],
+        "light-oil-cracking" => &[
+            (0, FLUID_WATER),
+            (1, FLUID_LIGHT_OIL),
+            (2, FLUID_PETROLEUM),
+            (3, FLUID_PETROLEUM),
+        ],
+        "lubricant" => &[
+            (0, FLUID_HEAVY_OIL),
+            (1, FLUID_HEAVY_OIL),
+            (2, FLUID_LUBRICANT),
+            (3, FLUID_LUBRICANT),
+        ],
+        "plastic-bar" => &[(0, FLUID_PETROLEUM), (1, FLUID_PETROLEUM)],
+        "sulfuric-acid" => &[
+            (0, FLUID_WATER),
+            (1, FLUID_WATER),
+            (2, FLUID_SULFURIC_ACID),
+            (3, FLUID_SULFURIC_ACID),
+        ],
+        "battery" => &[(0, FLUID_SULFURIC_ACID), (1, FLUID_SULFURIC_ACID)],
+        "solid-fuel-from-heavy-oil" => &[(0, FLUID_HEAVY_OIL), (1, FLUID_HEAVY_OIL)],
+        "solid-fuel-from-light-oil" => &[(0, FLUID_LIGHT_OIL), (1, FLUID_LIGHT_OIL)],
+        "solid-fuel-from-petroleum-gas" => &[(0, FLUID_PETROLEUM), (1, FLUID_PETROLEUM)],
+        _ => recipe_fluid_bindings(recipe_name),
+    }
+}
+
 /// Default crafting entity prototype for a recipe category under the benchmark contract.
 pub fn default_machine_for_category(category: &str) -> &'static str {
     match category {
@@ -123,7 +167,7 @@ pub fn stamp_recipe_fluids(layout: &mut Layout, protos: &ProtoTable, recipes: &R
         let Some(rname) = recipes.name(rid) else {
             continue;
         };
-        let bindings = recipe_fluid_bindings(rname);
+        let bindings = recipe_all_fluid_ports(rname);
         if bindings.is_empty() {
             continue;
         }
@@ -243,7 +287,7 @@ pub fn build_routing_problem_for_layout<'a>(
     }
 
     let (fluid_demands, item_demands) =
-        extract_demands_from_flows(&clean, protos, recipes, &lp_report, allowed);
+        extract_demands_from_flows(&clean, protos, recipes, catalog, &lp_report, allowed);
 
     Some((
         RoutingProblem {
@@ -270,197 +314,59 @@ fn solve_unrouted_lp(
     protos: &ProtoTable,
     recipes: &RecipeIndex,
 ) -> Option<factorio_eval::EvalResult> {
-    // Evaluate with all machines temporarily powered by adding virtual substations? Better:
-    // directly mirror `evaluate_layout`'s machine grouping without the `powered` filter!
-    let mut inc = IncrementalLayout::from_layout(protos.clone(), layout.clone()).ok()?;
-    let report = inc.report();
-
-    let beacon_phys = if let Some(b) = catalog.entity("beacon") {
-        let mut phys = factorio_eval::beacon::BeaconPhysics::default();
-        if let Some(eff) = b.distribution_effectivity {
-            phys.distribution_effectivity = eff;
-        }
-        if !b.profile.is_empty() {
-            phys.profile = Some(b.profile.clone());
-        }
-        phys
-    } else {
-        factorio_eval::beacon::BeaconPhysics::default()
-    };
-
-    #[derive(Hash, PartialEq, Eq)]
-    struct GK {
-        proto: factorio_layout::ProtoId,
-        recipe: factorio_layout::layout::RecipeId,
-        mods: factorio_layout::layout::Modules,
-        beacons: u32,
-        beff_s: i32,
-        beff_c: i32,
+    // Reuse the evaluator's per-entity beacon/lab calculations. A seed doesn't yet
+    // have a power network; bypass only that check, never the final verification.
+    let mut powered = protos.clone();
+    for p in &mut powered.entities {
+        p.powered = false;
     }
-    let mut groups: HashMap<GK, usize> = HashMap::new();
-    let mut lab_count = 0usize;
-    let mut sample_lab: Option<factorio_eval::beacon::ModuleLoadout> = None;
-
-    let make_loadout = |mods: factorio_layout::layout::Modules,
-                        bc: u32,
-                        beff: factorio_layout::Effect|
-     -> factorio_eval::beacon::ModuleLoadout {
-        let mut own = Vec::new();
-        for mid in mods.iter() {
-            let m = &protos.modules[mid as usize];
-            own.push(match m.name.as_str() {
-                "productivity-module-2" => factorio_eval::beacon::MODULE_PRODUCTIVITY_2,
-                "speed-module-2" => factorio_eval::beacon::MODULE_SPEED_2,
-                "efficiency-module-2" => factorio_eval::beacon::MODULE_EFFICIENCY_2,
-                _ => factorio_eval::beacon::ModuleEffect {
-                    speed: m.effect.speed as f64 * 1e-3,
-                    productivity: m.effect.productivity as f64 * 1e-3,
-                    consumption: m.effect.consumption as f64 * 1e-3,
-                },
-            });
-        }
-        let avg_b = if bc > 0 {
-            let denom = 1_500_000.0 * (bc as f64);
-            vec![factorio_eval::beacon::ModuleEffect {
-                speed: (beff.speed as f64) / denom,
-                productivity: 0.0,
-                consumption: (beff.consumption as f64) / denom,
-            }]
-        } else {
-            Vec::new()
-        };
-        factorio_eval::beacon::ModuleLoadout {
-            machine_modules: own,
-            beacon_modules: avg_b,
-            beacons_per_machine: bc as usize,
-            machines_per_beacon: 1,
-        }
-    };
-
-    for id in layout.ids() {
-        let pid = layout.proto(id);
-        let p = protos.get(pid);
-        if !matches!(p.role, Role::Machine) {
-            continue;
-        }
-        let bc = report.beacon_count.get(id as usize).copied().unwrap_or(0);
-        let beff = report
-            .beacon_effect
-            .get(id as usize)
-            .copied()
-            .unwrap_or_default();
-        if p.name == "lab" {
-            lab_count += 1;
-            if sample_lab.is_none() {
-                sample_lab = Some(make_loadout(layout.modules(id), bc, beff));
-            }
-        } else if let Some(rid) = layout.recipe(id) {
-            let k = GK {
-                proto: pid,
-                recipe: rid,
-                mods: layout.modules(id),
-                beacons: bc,
-                beff_s: beff.speed,
-                beff_c: beff.consumption,
-            };
-            *groups.entry(k).or_insert(0) += 1;
-        }
-    }
-    if lab_count == 0 || groups.is_empty() {
-        return None;
-    }
-
-    let mut assignments = Vec::with_capacity(groups.len());
-    for (k, count) in groups {
-        let p = protos.get(k.proto);
-        let mspec = if let Some(e) = catalog.entity(&p.name) {
-            factorio_eval::beacon::MachineSpec {
-                base_crafting_speed: e.crafting_speed.unwrap_or(1.0),
-                base_energy_watts: e.energy_usage_kw.unwrap_or(0.0) * 1000.0,
-                idle_drain_watts: e.drain_kw.unwrap_or(0.0) * 1000.0,
-                module_slots: e.module_slots.unwrap_or(0) as usize,
-            }
-        } else {
-            factorio_eval::beacon::MachineSpec::ASSEMBLING_MACHINE_3
-        };
-        let loadout = make_loadout(
-            k.mods,
-            k.beacons,
-            factorio_layout::Effect {
-                speed: k.beff_s,
-                productivity: 0,
-                consumption: k.beff_c,
-                pollution: 0,
-            },
-        );
-        assignments.push(factorio_eval::MachineAssignment {
-            recipe_index: k.recipe as usize,
-            machine_count: count as f64,
-            machine: mspec,
-            loadout,
-        });
-    }
-
-    let input = factorio_eval::AnalyticalInput {
-        network: recipes.recipes.clone(),
-        machines: assignments,
-        lab: factorio_eval::LabSetup {
-            count: lab_count as f64,
-            loadout: sample_lab.unwrap_or_else(|| {
-                factorio_eval::beacon::ModuleLoadout::plain(
-                    2,
-                    factorio_eval::beacon::MODULE_PRODUCTIVITY_2,
-                )
-            }),
-        },
-        beacon: beacon_phys,
-        supplies: factorio_eval::nauvis_benchmark_supplies(1e9, 1e9, 1e9, 1e9),
-        transport_caps: Vec::new(),
-        objective: factorio_eval::flow::ObjectiveSpec {
-            produced_items: PRODUCED_SCIENCE_PACKS.iter().map(|s| s.to_string()).collect(),
-            imported_items: vec!["space-science-pack".to_string()],
-        },
-        unit_time_seconds: 60.0,
-        packs_per_unit_per_type: 1.0,
-        logistics: factorio_eval::LogisticsInput::default(),
-        ups_weights: None,
-        footprint_tiles: (layout.width as f64) * (layout.height as f64),
-    };
-    factorio_eval::evaluate_analytical(&input).ok()
+    evaluate_layout(layout, &powered, catalog, recipes, &LayoutEvalConfig::default())
+        .ok().map(|report| report.analytical)
 }
 
-/// Extract exact physical fluid and solid-item routing demands from solved LP recipe flows.
+/// Split recipe rates among identical-productivity machines in proportion to actual
+/// speed. This keeps both endpoints of each transfer tied to the same LP dispatch.
 fn extract_demands_from_flows(
     layout: &Layout,
     protos: &ProtoTable,
     recipes: &RecipeIndex,
+    catalog: &Catalog,
     eval: &factorio_eval::EvalResult,
     allowed: AllowedModes,
 ) -> (Vec<FluidNetDemand>, Vec<ItemFlowDemand>) {
-    // Active recipe crafts/s from LP solution.
-    let mut recipe_crafts_s: HashMap<usize, f64> = HashMap::new();
+    use std::collections::BTreeMap;
+    let mut recipe_crafts_s = BTreeMap::<usize, f64>::new();
     for gr in &eval.flow.groups {
-        if gr.rate_crafts_per_s > 1e-7 {
+        if gr.rate_crafts_per_s > 1e-9 {
             if let Some(rid) = recipes.id(&gr.recipe) {
-                *recipe_crafts_s.entry(rid as usize).or_insert(0.0) += gr.rate_crafts_per_s;
+                *recipe_crafts_s.entry(rid as usize).or_default() += gr.rate_crafts_per_s;
             }
         }
     }
 
-    // Collect machines by recipe, plus labs.
-    let mut by_recipe: HashMap<usize, Vec<EntityId>> = HashMap::new();
-    let mut labs: Vec<EntityId> = Vec::new();
+    let report = IncrementalLayout::from_layout(protos.clone(), layout.clone()).unwrap().report();
+    let mut by_recipe = BTreeMap::<usize, Vec<EntityId>>::new();
+    let mut labs = Vec::new();
+    let mut speed = vec![0.; layout.slot_count()];
     for id in layout.ids() {
         let p = protos.get(layout.proto(id));
-        if !matches!(p.role, Role::Machine) {
-            continue;
-        }
+        if p.role != Role::Machine { continue; }
+        let i = id as usize;
+        let n = report.beacon_count[i] as usize;
+        let profile = catalog.entity("beacon").and_then(|b| b.profile.get(n.saturating_sub(1)))
+            .copied().unwrap_or_else(|| 1. / (n.max(1) as f64).sqrt());
+        let own: i32 = layout.modules(id).iter().map(|m| protos.modules[m as usize].effect.speed).sum();
+        speed[i] = (1. + f64::from(own) * 1e-3 + f64::from(report.beacon_effect[i].speed) * profile * 1e-6).max(0.2);
         if p.name == "lab" {
             labs.push(id);
         } else if let Some(rid) = layout.recipe(id) {
             by_recipe.entry(rid as usize).or_default().push(id);
         }
     }
+    let shares = |ids: &[EntityId]| {
+        let total: f64 = ids.iter().map(|&id| speed[id as usize]).sum();
+        ids.iter().map(|&id| (id, speed[id as usize] / total)).collect::<Vec<_>>()
+    };
 
     // 1. Fluid demands: every active machine carrying a fluidbox participates in that fluid net.
     let mut fluid_eps: HashMap<FluidId, Vec<(EntityId, u8)>> = HashMap::new();
@@ -509,77 +415,50 @@ fn extract_demands_from_flows(
         });
     }
 
-    // 2. Solid item demands: compute exact items/s consumed by every active recipe & by labs.
-    let mut solid_producers: HashMap<String, Vec<EntityId>> = HashMap::new();
-    let mut solid_consumers: HashMap<String, (Vec<EntityId>, f64)> = HashMap::new();
-
-    for (&ridx, &crafts_s) in &recipe_crafts_s {
-        let Some(rdef) = recipes.get(ridx as u32) else {
-            continue;
-        };
-        let Some(machines) = by_recipe.get(&ridx) else {
-            continue;
-        };
-        for (item, _) in &rdef.results {
-            if !is_fluid_name(item) {
-                solid_producers
-                    .entry(item.clone())
-                    .or_default()
-                    .extend(machines.iter().copied());
+    let mut producers = BTreeMap::<&str, Vec<(EntityId, f64)>>::new();
+    let mut consumers = BTreeMap::<&str, Vec<(EntityId, f64)>>::new();
+    for (&rid, &rate) in &recipe_crafts_s {
+        let recipe = &recipes.recipes[rid];
+        for (id, share) in shares(&by_recipe[&rid]) {
+            for (name, _) in &recipe.results {
+                if !is_fluid_name(name) {
+                    producers.entry(name).or_default().push((id, share));
+                }
             }
-        }
-        for (item, amt) in &rdef.ingredients {
-            if !is_fluid_name(item) {
-                let e = solid_consumers
-                    .entry(item.clone())
-                    .or_insert_with(|| (Vec::new(), 0.0));
-                e.0.extend(machines.iter().copied());
-                e.1 += crafts_s * amt;
+            for (name, amount) in &recipe.ingredients {
+                if !is_fluid_name(name) {
+                    consumers.entry(name).or_default().push((id, rate * amount * share));
+                }
             }
         }
     }
-
-    // Labs consume all 6 produced science packs + imported space-science-pack.
-    let pack_ips = eval.spm / 60.0;
-    if pack_ips > 1e-7 && !labs.is_empty() {
-        for &pack in PRODUCED_SCIENCE_PACKS {
-            let e = solid_consumers
-                .entry(pack.to_string())
-                .or_insert_with(|| (Vec::new(), 0.0));
-            e.0.extend(labs.iter().copied());
-            e.1 += pack_ips;
+    for (lab, share) in shares(&labs) {
+        for &name in PRODUCED_SCIENCE_PACKS.iter().chain([&"space-science-pack"]) {
+            consumers.entry(name).or_default().push((lab, eval.spm / 60. * share));
         }
-        let e = solid_consumers
-            .entry("space-science-pack".to_string())
-            .or_insert_with(|| (Vec::new(), 0.0));
-        e.0.extend(labs.iter().copied());
-        e.1 += pack_ips;
     }
-
-    let mut item_names: Vec<String> = solid_consumers.keys().cloned().collect();
-    item_names.sort();
-
     let mut item_demands = Vec::new();
-    for item in item_names {
-        let (mut cons, req_ips) = solid_consumers.remove(&item).unwrap();
-        if req_ips <= 1e-7 || cons.is_empty() {
-            continue;
+    for (item, sinks) in consumers {
+        for (sink, ips) in sinks {
+            let mut demand = |source: Option<EntityId>, fraction: f64| {
+                item_demands.push(ItemFlowDemand {
+                    name: format!("{item}:{source:?}->{sink}"),
+                    item: item.into(),
+                    producers: source.into_iter().collect(),
+                    consumers: vec![sink],
+                    required_ips: ips * fraction,
+                    allowed,
+                });
+            };
+            if let Some(sources) = producers.get(item) {
+                for &(source, fraction) in sources {
+                    demand(Some(source), fraction);
+                }
+            } else {
+                demand(None, 1.);
+            }
         }
-        cons.sort_unstable();
-        cons.dedup();
-        let mut prods = solid_producers.remove(&item).unwrap_or_default();
-        prods.sort_unstable();
-        prods.dedup();
-        item_demands.push(ItemFlowDemand {
-            name: format!("item_{item}"),
-            item,
-            producers: prods,
-            consumers: cons,
-            required_ips: req_ips,
-            allowed,
-        });
     }
-
     (fluid_demands, item_demands)
 }
 
@@ -695,8 +574,15 @@ pub fn verify_and_evaluate_factory(
     let h = layout.height;
     let area_tiles = (w.max(0) as u64) * (h.max(0) as u64);
 
-    if w <= 0 || h <= 0 {
-        violations.push("invalid_dimensions".to_string());
+    if w <= 0 || h <= 0 || area_tiles > 4_000_000 || layout.ids().any(|id| {
+        let (x,y) = layout.pos(id);
+        x < 0 || y < 0 || x >= w || y >= h || layout.proto(id) as usize >= protos.entities.len()
+            || layout.modules(id).iter().any(|mid| mid as usize >= protos.modules.len())
+    }) {
+        return zero_grade(label, vec!["invalid_geometry_or_module".into()], w, h, area_tiles, layout.len(), 0, 0, 0, 0);
+    }
+    if let Err(reason) = contract::check_imports(layout, protos) {
+        violations.push(reason);
     }
 
     // 1. Contract compliance: entities, recipe categories, mandatory Prod 2, max Tier 2 modules.
@@ -735,7 +621,10 @@ pub fn verify_and_evaluate_factory(
             }
             mod_names.push(mname);
         }
-        if mod_names.len() > slots {
+        if layout.recipe(id).is_some_and(|rid| p.role != Role::Machine || p.name == "lab" || recipes.get(rid).is_none()) {
+            violations.push(format!("invalid_recipe:{id}"));
+        }
+        if mods.0.iter().skip(slots).any(|&mid|mid != factorio_layout::layout::NO_MODULE) || mod_names.len() > slots {
             violations.push(format!("too_many_modules:{}", p.name));
         }
 
@@ -783,7 +672,7 @@ pub fn verify_and_evaluate_factory(
 
     // 2. Hard geometry & stampability gate.
     let inc_res = IncrementalLayout::from_layout(protos.clone(), checked.clone());
-    let (geom_ok, fluid_report) = match inc_res {
+    match inc_res {
         Ok(mut inc) => {
             let rep = inc.report();
             if rep.conflict_tiles > 0 {
@@ -811,18 +700,27 @@ pub fn verify_and_evaluate_factory(
             if !fr.mixed_systems.is_empty() {
                 violations.push(format!("fluid_mixing:{}", fr.mixed_systems.len()));
             }
-            (rep.is_valid() && fr.mixed_systems.is_empty(), fr)
+
         }
         Err(e) => {
             violations.push(format!("layout_error:{e}"));
-            (false, analyze_fluids(protos, &checked))
+
         }
     };
+
+    if let Err(reason) = factorio_layout::verify_tiled_fluids(&checked, protos, FLUID_WATER, FLUID_CRUDE_OIL) {
+        violations.push(reason);
+    }
+    if !violations.is_empty() {
+        return zero_grade(label, violations, w, h, area_tiles, layout.len(), machine_count, beacon_count, substation_count, roboport_count);
+    }
+    let active = contract::wired_machines(&checked, protos, recipes);
+    let robot_count: f64 = checked.ids().map(|id| f64::from(checked.logistics(id).robots)).sum();
 
     // 3. Initial Level-1 LP evaluation (zero bot fraction initially; we replace with physical
     //    verified bot share in step 5!).
     let base_cfg = LayoutEvalConfig {
-        robot_count: (roboport_count as f64) * 350.0,
+        robot_count,
         default_robot_fraction: 0.0,
         loaded_flight_tiles: 25.0,
         empty_flight_tiles: 22.0,
@@ -832,7 +730,7 @@ pub fn verify_and_evaluate_factory(
     };
 
     let Ok(initial_eval): Result<LayoutEvalReport, _> =
-        evaluate_layout(&checked, protos, catalog, recipes, &base_cfg)
+        evaluate_layout(&active, protos, catalog, recipes, &base_cfg)
     else {
         violations.push("lp_eval_failed".to_string());
         return zero_grade(
@@ -868,9 +766,10 @@ pub fn verify_and_evaluate_factory(
 
     // 4. Physical fluid + solid item transport verification using Bake-off A's exact verifier!
     let (fluid_demands, item_demands) = extract_demands_from_flows(
-        &checked,
+        &active,
         protos,
         recipes,
+        catalog,
         &initial_eval.analytical,
         AllowedModes::default(),
     );
@@ -888,19 +787,7 @@ pub fn verify_and_evaluate_factory(
         recipes,
     };
 
-    let phys = verify_routed_layout(&prob, &checked, 0.0);
-    let _ = fluid_report;
-
-    // Anti-sharing physical check: ensure no single belt component carries >2 distinct
-    // item types (2 belt lanes) or exceeds its physical belt/inserter throughput.
-    check_aggregate_transport_physics(
-        &checked,
-        protos,
-        &prob.item_demands,
-        &phys,
-        &mut violations,
-    );
-
+    let phys = crate::router::verify_factory_routes(&prob, &checked, 0.0);
     if phys.fluid_sat_pct < 99.999 {
         violations.push(format!(
             "unconnected_fluids:{}/{}",
@@ -908,21 +795,13 @@ pub fn verify_and_evaluate_factory(
             phys.fluid_nets_total
         ));
     }
-    if phys.item_throughput_pct < 99.0 {
-        violations.push(format!(
-            "underdelivered_items:{:.1}%",
-            phys.item_throughput_pct
-        ));
+    let item_factor = phys.min_demand_fraction.clamp(0., 1.);
+    if item_factor < 1. - 1e-7 {
+        violations.push(format!("underdelivered_items:{:?}:{:.4}%", phys.bottleneck_demand, item_factor*100.));
     }
-
-    // Scale effective SPM by physical transport completeness (no free lunch for unwired layouts).
-    let fluid_factor = if phys.fluid_sat_pct >= 99.999 {
-        1.0
-    } else {
-        (phys.fluid_sat_pct / 100.0) * 0.5
-    };
-    let item_factor = (phys.item_throughput_pct / 100.0).clamp(0.0, 1.0);
-    let effective_spm = raw_lp_spm * fluid_factor * item_factor;
+    let effective_spm = if phys.fluid_nets_satisfied == phys.fluid_nets_total && phys.geometry_valid {
+        raw_lp_spm * item_factor
+    } else { 0. };
 
     if effective_spm < min_spm {
         violations.push(format!("below_min_spm:{effective_spm:.1}<{min_spm:.1}"));
@@ -933,7 +812,7 @@ pub fn verify_and_evaluate_factory(
     let actual_bot_frac = (phys.bot_ips / total_phys_ips).clamp(0.0, 1.0);
     let final_cfg = LayoutEvalConfig {
         robot_count: if actual_bot_frac > 1e-6 {
-            (roboport_count as f64) * 350.0
+            robot_count
         } else {
             0.0
         },
@@ -944,7 +823,7 @@ pub fn verify_and_evaluate_factory(
         supplies: factorio_eval::nauvis_benchmark_supplies(1e9, 1e9, 1e9, 1e9),
         transport_caps: Vec::new(),
     };
-    let final_eval = evaluate_layout(&checked, protos, catalog, recipes, &final_cfg)
+    let final_eval = evaluate_layout(&active, protos, catalog, recipes, &final_cfg)
         .unwrap_or(initial_eval);
 
     let total_power_mw = (final_eval.analytical.power.total_w * 1e-6).max(1e-9);
@@ -958,12 +837,11 @@ pub fn verify_and_evaluate_factory(
     let spm_per_gw = effective_spm / (total_power_mw * 1e-3);
     let spm_per_inc_ms = effective_spm / inc_ms;
 
-    let valid = geom_ok
-        && violations.is_empty()
+    let valid = violations.is_empty()
         && phys.geometry_valid
         && effective_spm >= min_spm
         && phys.fluid_sat_pct >= 99.999
-        && phys.item_throughput_pct >= 99.0;
+        && item_factor >= 1. - 1e-7;
 
     FactoryGrade {
         label: label.to_string(),
@@ -990,174 +868,6 @@ pub fn verify_and_evaluate_factory(
         belt_ips: phys.belt_ips,
         bot_ips: phys.bot_ips,
         bot_charging_utilization: phys.bot_charging_utilization,
-    }
-}
-
-/// Physical conservation check preventing multi-item "magic belt" or shared-inserter exploits:
-/// - Total inserter capacity across the stamp must cover all delivered DI/belt/bot transfers
-///   (DI uses 1 inserter/transfer; internal belt/bot uses 2; external belt/bot uses 1).
-/// - Each connected belt/underground network can carry at most 2 distinct items (2 lanes)
-///   and at most its physical belt throughput (45 ips per express belt line).
-fn check_aggregate_transport_physics(
-    layout: &Layout,
-    protos: &ProtoTable,
-    item_demands: &[ItemFlowDemand],
-    phys: &ScenarioGrade,
-    violations: &mut Vec<String>,
-) {
-    use crate::router::{
-        belt_tier_and_ips, inserter_pickup_drop, inserter_throughput_ips,
-        underground_belt_max_dist, UNDERGROUND_OUTPUT_TAG,
-    };
-    use factorio_layout::geometry::cardinal_vector;
-
-    // 1. Aggregate inserter throughput conservation.
-    let mut total_ins_cap = 0.0f64;
-    let mut tile_entity: HashMap<(i32, i32), EntityId> = HashMap::new();
-    let mut belts: HashMap<(i32, i32), (usize, u8, f64, u8, bool, Option<i32>, bool)> =
-        HashMap::new();
-    let mut belt_tiles_vec: Vec<(i32, i32)> = Vec::new();
-    let mut inserters: Vec<((i32, i32), (i32, i32), f64)> = Vec::new();
-
-    for id in layout.ids() {
-        let p = protos.get(layout.proto(id));
-        let rect = layout.rect(protos, id);
-        for (tx, ty) in rect.tiles() {
-            tile_entity.insert((tx, ty), id);
-        }
-        let name = p.name.as_str();
-        if matches!(
-            name,
-            "inserter" | "fast-inserter" | "long-handed-inserter" | "bulk-inserter"
-        ) {
-            let cap = inserter_throughput_ips(name);
-            total_ins_cap += cap;
-            let (x, y) = layout.pos(id);
-            let (pick, drop) = inserter_pickup_drop(name, x, y, layout.dir(id));
-            inserters.push((pick, drop, cap));
-        } else if let Some((tier, ips)) = belt_tier_and_ips(name) {
-            if !name.contains("splitter") {
-                let (x, y) = layout.pos(id);
-                let ug = underground_belt_max_dist(name);
-                let is_out = ug.is_some() && (layout.tag(id) & UNDERGROUND_OUTPUT_TAG) != 0;
-                let idx = belt_tiles_vec.len();
-                belt_tiles_vec.push((x, y));
-                belts.insert((x, y), (idx, tier, ips, layout.dir(id), ug.is_some(), ug, is_out));
-            }
-        }
-    }
-
-    let ext_req: f64 = item_demands
-        .iter()
-        .filter(|d| d.producers.is_empty())
-        .map(|d| d.required_ips)
-        .sum();
-    let total_req: f64 = item_demands.iter().map(|d| d.required_ips).sum();
-    let int_req = (total_req - ext_req).max(0.0);
-    // Internal transfers need 2 inserters (or 1 if DI); external inputs need at least 1 inserter.
-    let min_needed_ins_cap = ext_req + (int_req - phys.di_ips).max(0.0) * 2.0 + phys.di_ips;
-    let scale = (phys.item_throughput_pct / 100.0).clamp(0.0, 1.0);
-    if total_ins_cap + 1e-3 < min_needed_ins_cap * scale * 0.98 {
-        violations.push(format!(
-            "inserter_capacity_shortfall:{:.1}<{:.1}",
-            total_ins_cap,
-            min_needed_ins_cap * scale
-        ));
-    }
-
-    // 2. Per-connected-belt-component 2-lane purity check (ignore splitters as lane mergers).
-    if belt_tiles_vec.is_empty() || phys.belt_ips <= 1e-6 {
-        return;
-    }
-    let mut par: Vec<usize> = (0..belt_tiles_vec.len()).collect();
-    fn find(p: &mut [usize], mut x: usize) -> usize {
-        while p[x] != x {
-            p[x] = p[p[x]];
-            x = p[x];
-        }
-        x
-    }
-    fn unite(p: &mut [usize], a: usize, b: usize) {
-        let ra = find(p, a);
-        let rb = find(p, b);
-        if ra != rb {
-            p[rb] = ra;
-        }
-    }
-
-    for (&(x, y), &(idx, tier, _, dir, is_ug, ug_max, is_out)) in &belts {
-        let (dx, dy) = cardinal_vector(dir);
-        if is_ug && !is_out {
-            for dist in 1..=ug_max.unwrap_or(5) {
-                if let Some(&(idx2, t2, _, d2, is_ug2, _, is_out2)) =
-                    belts.get(&(x + dx * dist, y + dy * dist))
-                {
-                    if is_ug2 && t2 == tier && d2 == dir {
-                        if is_out2 {
-                            unite(&mut par, idx, idx2);
-                        }
-                        break;
-                    }
-                }
-            }
-        } else if let Some(&(idx2, _, _, _, is_ug2, _, is_out2)) = belts.get(&(x + dx, y + dy)) {
-            if !(is_ug2 && is_out2) {
-                unite(&mut par, idx, idx2);
-            }
-        }
-    }
-
-    // Map machine -> belt components fed by its outgoing inserters / feeding its incoming inserters.
-    let mut prod_comps: HashMap<EntityId, HashSet<usize>> = HashMap::new();
-    let mut cons_comps: HashMap<EntityId, HashSet<usize>> = HashMap::new();
-    for &(pick, drop, _) in &inserters {
-        if let (Some(&pe), Some(&(bidx, ..))) = (tile_entity.get(&pick), belts.get(&drop)) {
-            prod_comps.entry(pe).or_default().insert(find(&mut par, bidx));
-        }
-        if let (Some(&(bidx, ..)), Some(&ce)) = (belts.get(&pick), tile_entity.get(&drop)) {
-            cons_comps.entry(ce).or_default().insert(find(&mut par, bidx));
-        }
-    }
-
-    let mut comp_items: HashMap<usize, HashSet<&str>> = HashMap::new();
-    for dem in item_demands {
-        if !dem.allowed.belts || dem.consumers.is_empty() {
-            continue;
-        }
-        // Only attribute belt components that directly connect a producer to a consumer
-        // of this item (or external boundary belt -> consumer).
-        let mut cset: HashSet<usize> = HashSet::new();
-        for &ce in &dem.consumers {
-            if let Some(cs) = cons_comps.get(&ce) {
-                cset.extend(cs.iter().copied());
-            }
-        }
-        if dem.producers.is_empty() {
-            // Only count components that actually touch the stamp boundary.
-            for (&(bx, by), &(bidx, ..)) in &belts {
-                if bx == 0 || bx == layout.width - 1 || by == 0 || by == layout.height - 1 {
-                    let root = find(&mut par, bidx);
-                    if cset.contains(&root) {
-                        comp_items.entry(root).or_default().insert(dem.item.as_str());
-                    }
-                }
-            }
-        } else {
-            let mut pset: HashSet<usize> = HashSet::new();
-            for &pe in &dem.producers {
-                if let Some(ps) = prod_comps.get(&pe) {
-                    pset.extend(ps.iter().copied());
-                }
-            }
-            for root in pset.intersection(&cset) {
-                comp_items.entry(*root).or_default().insert(dem.item.as_str());
-            }
-        }
-    }
-
-    let mixed_belts = comp_items.values().filter(|s| s.len() > 2).count();
-    if mixed_belts > 0 {
-        violations.push(format!("belt_item_mixing:{mixed_belts}belts>2items"));
     }
 }
 
@@ -1213,25 +923,14 @@ pub fn dominates_3d(a: [f64; 3], b: [f64; 3]) -> bool {
 
 /// Return indices of non-dominated points (deduplicating identical objective vectors).
 pub fn pareto_indices_3d(points: &[[f64; 3]]) -> Vec<usize> {
-    let mut keep = Vec::new();
+    let eligible = |p: &[f64; 3]| p.iter().all(|x| x.is_finite() && *x > 0.);
+    let mut keep: Vec<usize> = Vec::new();
     for (i, &p) in points.iter().enumerate() {
-        if p[0] <= 0.0 || p[1] <= 0.0 || p[2] <= 0.0 {
+        if !eligible(&p) || points.iter().any(|q| eligible(q) && dominates_3d(*q, p)) {
             continue;
         }
-        let dominated = points.iter().enumerate().any(|(j, &q)| {
-            if i == j {
-                return false;
-            }
-            if dominates_3d(q, p) {
-                return true;
-            }
-            // Deduplicate identical vectors by keeping the lower index.
-            j < i
-                && (q[0] - p[0]).abs() < 1e-9
-                && (q[1] - p[1]).abs() < 1e-9
-                && (q[2] - p[2]).abs() < 1e-9
-        });
-        if !dominated {
+        // Only another surviving point can suppress a near-duplicate.
+        if !keep.iter().any(|&j| (0..3).all(|k| (points[j][k] - p[k]).abs() < 1e-9)) {
             keep.push(i);
         }
     }

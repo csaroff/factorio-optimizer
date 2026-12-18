@@ -48,12 +48,24 @@ SERVER_SETTINGS = RUNTIME / "server-settings.json"
 
 # Defaults from the contract / benchmark shape.
 DEFAULT_GRID = (2, 2)
-DEFAULT_WARMUP_TICKS = 300
+DEFAULT_WARMUP_TICKS = 3600
 DEFAULT_MEASURE_TICKS = 3600
 DEFAULT_IDLE_TICKS = 1000
 DEFAULT_IDLE_RUNS = 3
 DEFAULT_BENCHMARK_TICKS = 1000
 DEFAULT_BENCHMARK_RUNS = 2
+
+RAIL_ENTITIES = frozenset({
+    "straight-rail",
+    "curved-rail-a",
+    "curved-rail-b",
+    "half-diagonal-rail",
+    "train-stop",
+    "rail-signal",
+    "rail-chain-signal",
+    "locomotive",
+    "cargo-wagon",
+})
 
 SCIENCE_PACKS_CONSUMED = [
     "automation-science-pack",
@@ -126,13 +138,8 @@ def ensure_runtime() -> None:
     _write_text(MODS_DIR / "mod-list.json", json.dumps(mod_list, indent=2) + "\n")
 
     mod_target = MODS_DIR / MOD_NAME
-    if mod_target.is_symlink() or mod_target.exists():
-        if mod_target.is_symlink():
-            mod_target.unlink()
-        elif mod_target.is_dir():
-            shutil.rmtree(mod_target)
-        else:
-            mod_target.unlink()
+    if not mod_target.exists():
+        shutil.copytree(MOD_SRC, mod_target)
 
     _write_text(
         SERVER_SETTINGS,
@@ -201,11 +208,15 @@ def _version_signature() -> dict[str, Any]:
         binary_stat = {"size": st.st_size, "mtime_ns": st.st_mtime_ns}
     except OSError:
         pass
+    runner_hash = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()[:16]
+    contract_hash = hashlib.sha256(SPEC_PATH.read_bytes()).hexdigest()[:16]
     return {
         "factorio_version": FACTORIO_VERSION,
         "factorio_binary": str(FACTORIO_BINARY),
         "binary_stat": binary_stat,
         "mod_hash": _mod_hash(),
+        "runner_hash": runner_hash,
+        "contract_hash": contract_hash,
     }
 
 
@@ -248,6 +259,9 @@ def extract_blueprint(decoded: dict[str, Any]) -> dict[str, Any]:
         book = decoded["blueprint_book"]
         items = book.get("blueprints", [])
         idx = int(book.get("active_index", 0) or 0)
+        for item in items:
+            if isinstance(item, dict) and item.get("index") == idx and "blueprint" in item:
+                return item["blueprint"]
         if 0 <= idx < len(items):
             item = items[idx]
             if "blueprint" in item:
@@ -328,37 +342,76 @@ def normalize_config(
     shift_y = float(cfg.get("shift_y", 0.0) or 0.0)
 
     if blueprint is not None:
+        snap = blueprint.get("snap-to-grid") or blueprint.get("snap_to_grid")
+        snap_w = snap_h = None
+        if isinstance(snap, dict) and "x" in snap and "y" in snap:
+            snap_w = int(snap["x"])
+            snap_h = int(snap["y"])
+            if snap_w <= 0 or snap_h <= 0:
+                raise ValueError(f"invalid snap-to-grid dimensions: {snap_w}x{snap_h}")
+
+        if snap_w is not None and snap_h is not None:
+            if sw > 0 and sw != snap_w:
+                raise ValueError(
+                    f"stamp_width override ({sw}) conflicts with blueprint snap-to-grid width ({snap_w})"
+                )
+            if sh > 0 and sh != snap_h:
+                raise ValueError(
+                    f"stamp_height override ({sh}) conflicts with blueprint snap-to-grid height ({snap_h})"
+                )
+            sw, sh = snap_w, snap_h
+
+        entities = blueprint.get("entities") or []
         min_x, min_y, max_x, max_y = _blueprint_extents(blueprint)
-        if min_x < -1e-6 and "shift_x" not in cfg:
-            shift_x = -min_x
-        if min_y < -1e-6 and "shift_y" not in cfg:
-            shift_y = -min_y
-        if sw <= 0:
-            sw = max(1, int(math.ceil(max_x + shift_x)))
-        if sh <= 0:
-            sh = max(1, int(math.ceil(max_y + shift_y)))
+        if entities:
+            if min_x < -1e-6 and "shift_x" not in cfg:
+                shift_x = -min_x
+            if min_y < -1e-6 and "shift_y" not in cfg:
+                shift_y = -min_y
+            if sw <= 0:
+                sw = max(1, int(math.ceil(max_x + shift_x)))
+            if sh <= 0:
+                sh = max(1, int(math.ceil(max_y + shift_y)))
+            # Fail closed if any entity footprint extends outside [0, sw] x [0, sh].
+            if (
+                min_x + shift_x < -1e-6
+                or min_y + shift_y < -1e-6
+                or max_x + shift_x > sw + 1e-6
+                or max_y + shift_y > sh + 1e-6
+            ):
+                raise ValueError(
+                    f"blueprint entity extents [{min_x + shift_x:.2f}..{max_x + shift_x:.2f}, "
+                    f"{min_y + shift_y:.2f}..{max_y + shift_y:.2f}] exceed stamp bounds {sw}x{sh}"
+                )
+        else:
+            sw = sw or 16
+            sh = sh or 16
+
+        has_rail = any(e.get("name") in RAIL_ENTITIES for e in entities)
+        if has_rail:
+            if gx > 1 and sw % 2 != 0:
+                raise ValueError(f"rail blueprint requires even stamp_width for grid_x={gx}, got {sw}")
+            if gy > 1 and sh % 2 != 0:
+                raise ValueError(f"rail blueprint requires even stamp_height for grid_y={gy}, got {sh}")
     else:
         sw = sw or 16
         sh = sh or 16
     sw = max(1, sw)
     sh = max(1, sh)
 
-    warmup = int(
-        cfg.get(
-            "warmup_ticks",
-            cfg.get("warmup", DEFAULT_WARMUP_TICKS),
-        )
-        or 0
-    )
-    measure = int(
-        cfg.get(
-            "measure_ticks",
-            cfg.get("measure", DEFAULT_MEASURE_TICKS),
-        )
-        or DEFAULT_MEASURE_TICKS
-    )
-    warmup = max(0, warmup)
-    measure = max(1, measure)
+    raw_warmup = cfg.get("warmup_ticks")
+    if raw_warmup is None:
+        raw_warmup = cfg.get("warmup")
+    if raw_warmup is None:
+        raw_warmup = DEFAULT_WARMUP_TICKS
+    warmup = max(0, int(raw_warmup))
+
+    raw_measure = cfg.get("measure_ticks")
+    if raw_measure is None:
+        raw_measure = cfg.get("measure")
+    if raw_measure is None:
+        raw_measure = DEFAULT_MEASURE_TICKS
+    measure = max(1, int(raw_measure))
 
     out = dict(cfg)
     out.update(
@@ -509,7 +562,7 @@ def _run_scenario(
             if not save_path.exists():
                 raise RuntimeError("Timed out waiting for stamped/idle save")
 
-        if not result_data.get("ok", False):
+        if not result_data.get("ok", False) and "error" in result_data and "measurement" not in result_data:
             raise RuntimeError(f"Factorio scenario reported error: {result_data.get('error')}")
         return result_data
     finally:
@@ -581,6 +634,11 @@ def _run_benchmark(
         per_run_ms.append(elapsed_ms / max(1, updates))
     if not per_run_ms:
         raise RuntimeError(f"Could not parse Factorio benchmark output:\n{output[-4000:]}")
+    if len(per_run_ms) != runs or updates != ticks:
+        raise RuntimeError(
+            f"Factorio benchmark mismatch: expected {runs} runs x {ticks} ticks, "
+            f"observed {len(per_run_ms)} runs x {updates} ticks"
+        )
     avg = sum(per_run_ms) / len(per_run_ms)
     return {
         "ms_per_tick": avg,
@@ -662,7 +720,8 @@ def measure_idle_baseline(
         "scenario": scenario_result,
         "version_signature": sig,
     }
-    _write_cache(cache_path, result)
+    if use_cache:
+        _write_cache(cache_path, result)
     result["cached"] = False
     return result
 
@@ -699,6 +758,16 @@ def benchmark_blueprint(
     if grid is not None:
         cfg_in["grid"] = list(grid)
     cfg = normalize_config(bp, cfg_in)
+
+    # Respect timing overrides from config when caller left defaults.
+    if "benchmark_ticks" in cfg and benchmark_ticks == DEFAULT_BENCHMARK_TICKS:
+        benchmark_ticks = int(cfg["benchmark_ticks"])
+    if "benchmark_runs" in cfg and benchmark_runs == DEFAULT_BENCHMARK_RUNS:
+        benchmark_runs = int(cfg["benchmark_runs"])
+    if "idle_ticks" in cfg and idle_ticks == DEFAULT_IDLE_TICKS:
+        idle_ticks = int(cfg["idle_ticks"])
+    if "idle_runs" in cfg and idle_runs == DEFAULT_IDLE_RUNS:
+        idle_runs = int(cfg["idle_runs"])
 
     sig = _version_signature()
     bp_canon = json.dumps(bp, sort_keys=True, separators=(",", ":"))
@@ -738,15 +807,19 @@ def benchmark_blueprint(
         wait_for_save=bool(save_name),
     )
 
+    setup_info = scenario_result.get("setup", {})
+    setup_ok = bool(scenario_result.get("ok", False)) and bool(setup_info.get("ok", True))
+
     result: dict[str, Any] = {
-        "ok": True,
+        "ok": setup_ok,
         "factorio_version": FACTORIO_VERSION,
         "cache_key": key,
         "blueprint_sha256": key_material["blueprint_sha256"],
         "config": cfg,
         "grid": scenario_result.get("grid"),
         "measurement": scenario_result.get("measurement", {}),
-        "setup": scenario_result.get("setup", {}),
+        "setup": setup_info,
+        "setup_errors": setup_info.get("errors", []),
         "scenario": scenario_result,
         "stamp_save": None,
         "ups": None,
@@ -754,9 +827,12 @@ def benchmark_blueprint(
     }
     # Surface top-level convenience mirrors.
     meas = result["measurement"]
-    result["sustained_spm"] = meas.get("sustained_spm", 0.0)
+    result["sustained_spm"] = float(meas.get("sustained_spm", 0.0)) if setup_ok else 0.0
+    result["min_consumed_science_spm"] = meas.get("min_consumed_science_spm", meas.get("min_science_pack_spm", 0.0))
+    result["min_produced_science_spm"] = meas.get("min_produced_science_spm", 0.0)
     result["science_pack_spm"] = meas.get("science_pack_spm", {})
     result["science_consumed"] = meas.get("science_consumed", {})
+    result["science_produced"] = meas.get("science_produced", {})
     result["power_mw"] = meas.get("power_mw", 0.0)
     result["entity_counts"] = meas.get("entity_counts", {})
     result["robots"] = meas.get("robots", {})
@@ -768,7 +844,7 @@ def benchmark_blueprint(
         if save_path.exists():
             result["stamp_save"] = str(save_path)
 
-    if benchmark_ups and save_name and result["stamp_save"]:
+    if setup_ok and benchmark_ups and save_name and result["stamp_save"]:
         idle = measure_idle_baseline(
             ticks=idle_ticks,
             runs=idle_runs,
@@ -789,8 +865,7 @@ def benchmark_blueprint(
         }
         result["incremental_ms_per_tick"] = incremental
 
-    # Contract objective ratios (when possible).
-    grid_info = result.get("grid") or {}
+    # Contract objective ratios (only when setup passed).
     area_tiles = (
         float(cfg["grid_x"])
         * float(cfg["grid_y"])
@@ -799,17 +874,19 @@ def benchmark_blueprint(
     )
     spm = float(result["sustained_spm"] or 0.0)
     objectives: dict[str, Any] = {}
-    if area_tiles > 0:
-        objectives["spm_per_1000_tiles"] = spm * 1000.0 / area_tiles
-    power_mw = float(result["power_mw"] or 0.0)
-    if power_mw > 0:
-        objectives["spm_per_gw"] = spm * 1000.0 / power_mw
-    inc = result.get("incremental_ms_per_tick")
-    if inc is not None and inc > 0:
-        objectives["spm_per_incremental_ms"] = spm / inc
+    if setup_ok:
+        if area_tiles > 0:
+            objectives["spm_per_1000_tiles"] = spm * 1000.0 / area_tiles
+        power_mw = float(result["power_mw"] or 0.0)
+        if power_mw > 0:
+            objectives["spm_per_gw"] = spm * 1000.0 / power_mw
+        inc = result.get("incremental_ms_per_tick")
+        if inc is not None and inc > 0:
+            objectives["spm_per_incremental_ms"] = spm / inc
     result["objectives"] = objectives
 
-    _write_cache(cache_path, result)
+    if use_cache and setup_ok:
+        _write_cache(cache_path, result)
     result["cached"] = False
     return result
 
@@ -905,8 +982,10 @@ def run_smoke_test(*, use_cache: bool = False) -> dict[str, Any]:
         "ups": powered.get("ups"),
         "stamp_save": powered.get("stamp_save"),
     }
-    if powered["sustained_spm"] <= 0:
-        errors.append("powered minimal lab did not consume science packs (SPM <= 0)")
+    if powered["min_consumed_science_spm"] <= 0:
+        errors.append("powered minimal lab did not consume science packs (consumed SPM <= 0)")
+    if powered["sustained_spm"] != 0:
+        errors.append("preloaded lab without producers should have sustained_spm == 0")
     for pack in SCIENCE_PACKS_CONSUMED:
         if (powered["science_consumed"].get(pack) or 0) <= 0:
             errors.append(f"powered lab did not consume {pack}")
@@ -938,6 +1017,8 @@ def run_smoke_test(*, use_cache: bool = False) -> dict[str, Any]:
         "entity_counts": unpowered["entity_counts"],
         "setup": unpowered.get("setup", {}),
     }
+    if unpowered["ok"] is not False:
+        errors.append("unpowered blueprint should fail closed (ok=False)")
     if unpowered["sustained_spm"] != 0:
         errors.append(f"unpowered machine blueprint got non-zero SPM: {unpowered['sustained_spm']}")
     if any((v or 0) != 0 for v in unpowered["science_consumed"].values()):
@@ -953,21 +1034,27 @@ def run_smoke_test(*, use_cache: bool = False) -> dict[str, Any]:
 
 
 def _load_blueprint_arg(value: str) -> str | dict[str, Any]:
-    p = Path(value)
-    if p.exists() and p.is_file():
-        text = p.read_text(encoding="utf-8").strip()
-        if text.startswith("{"):
-            return json.loads(text)
-        return text
+    try:
+        p = Path(value)
+        if p.exists() and p.is_file():
+            text = p.read_text(encoding="utf-8").strip()
+            if text.startswith("{"):
+                return json.loads(text)
+            return text
+    except OSError:
+        pass
     return value
 
 
 def _load_config_arg(value: str | None) -> dict[str, Any]:
     if not value:
         return {}
-    p = Path(value)
-    if p.exists():
-        return json.loads(p.read_text(encoding="utf-8"))
+    try:
+        p = Path(value)
+        if p.exists():
+            return json.loads(p.read_text(encoding="utf-8"))
+    except OSError:
+        pass
     return json.loads(value)
 
 

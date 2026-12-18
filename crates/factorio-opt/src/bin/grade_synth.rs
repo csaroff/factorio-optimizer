@@ -72,6 +72,7 @@ fn run_one(
     };
     let t0 = Instant::now();
     let returned = synth.synthesize(&ctx);
+    let returned_count = returned.len();
     let elapsed_secs = t0.elapsed().as_secs_f64();
 
     let mut valid_items: Vec<(FactoryGrade, SynthCandidate)> = Vec::new();
@@ -129,7 +130,6 @@ fn run_one(
         }
     }
 
-    let returned_count = valid_items.len() + invalid_samples.len(); // note: exact if <=8 invalids
     let summary = SynthSummary {
         name: synth.name().to_string(),
         approach: synth.approach().to_string(),

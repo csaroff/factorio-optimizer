@@ -10,15 +10,15 @@
 use std::collections::{HashMap, HashSet};
 
 use factorio_data::{
-    Blueprint, BlueprintBuilder, BlueprintEntity, Catalog, InsertPlan, Position,
-    FACTORIO_2_1_25_VERSION,
+    Blueprint, BlueprintBuilder, BlueprintEntity, Catalog, EntityFilter, InsertPlan,
+    LogisticFilter, LogisticSection, Position, RequestFilters, FACTORIO_2_1_25_VERSION,
 };
 use factorio_layout::fluid::{analyze_fluids, FluidReport};
 use factorio_layout::layout::{RecipeId, MAX_FLUIDBOXES, NO_MODULE};
 use factorio_layout::proto::{FluidPort, ModuleId, ModuleProto};
 use factorio_layout::{
-    EntityId, EntityProto, EntitySpec, IncrementalLayout, Layer, Layout, Modules, ProtoId,
-    ProtoTable, Report, Role, EAST, NORTH, SOUTH, WEST,
+    EntityId, EntityProto, EntitySpec, IncrementalLayout, Layer, Layout, Logistics, Modules,
+    ProtoId, ProtoTable, Report, Role, EAST, NORTH, SOUTH, WEST,
 };
 
 use crate::beacon::{
@@ -27,7 +27,7 @@ use crate::beacon::{
 };
 use crate::flow::{CapScope, ObjectiveSpec, RecipeDef, Supply};
 use crate::logistics::{RoboportParams, RobotParams};
-use crate::{evaluate_analytical, AnalyticalInput, EvalError, EvalResult, LabSetup, LogisticsInput, MachineAssignment};
+use crate::{AnalyticalInput, EvalError, EvalResult, LabSetup, LogisticsInput, MachineAssignment};
 
 /// Canonical ordering of recipes between `Layout::recipe(id)` (`u32`) and
 /// `Catalog` / `flow::RecipeDef`.
@@ -284,6 +284,7 @@ pub fn layout_to_blueprint(
             "lab" => 3u32,
             _ => 4u32,
         };
+        let mut plans = Vec::new();
         let mods = layout.modules(id);
         if mods.count() > 0 {
             let mut by_mod: HashMap<ModuleId, Vec<i32>> = HashMap::new();
@@ -294,22 +295,135 @@ pub fn layout_to_blueprint(
             }
             let mut mod_ids: Vec<ModuleId> = by_mod.keys().copied().collect();
             mod_ids.sort_unstable();
-            let mut plans = Vec::with_capacity(mod_ids.len());
             for mid in mod_ids {
-                let mname = &protos.modules[mid as usize].name;
-                let mut plan = InsertPlan::new(mname.as_str());
+                let Some(mproto) = protos.modules.get(mid as usize) else {
+                    continue;
+                };
+                let mut plan = InsertPlan::new(mproto.name.as_str());
                 for stack in &by_mod[&mid] {
                     plan = plan.with_inventory(mod_inv, *stack, 1);
                 }
                 plans.push(plan);
             }
+        }
+
+        let log = layout.logistics(id);
+        // Roboport logistic robot slots: defines.inventory.roboport_robot = 1, 50 per stack.
+        if p.name == "roboport" && log.robots > 0 {
+            let mut plan = InsertPlan::new("logistic-robot");
+            let mut remaining = log.robots;
+            let mut stack_idx: i32 = 0;
+            while remaining > 0 {
+                let chunk = remaining.min(50);
+                plan = plan.with_inventory(1, stack_idx, chunk);
+                remaining -= chunk;
+                stack_idx += 1;
+            }
+            plans.push(plan);
+        }
+
+        // Cargo wagon / container inventory plans: defines.inventory.cargo_wagon = 1 (chest = 1).
+        if !log.cargo.is_empty() {
+            let mut stack_idx: i32 = 0;
+            for (item_name, qty) in &log.cargo {
+                if *qty == 0 || item_name.is_empty() {
+                    continue;
+                }
+                let stack_limit = item_stack_size(item_name);
+                let mut plan = InsertPlan::new(item_name.as_str());
+                let mut remaining = *qty;
+                while remaining > 0 {
+                    let chunk = remaining.min(stack_limit);
+                    plan = plan.with_inventory(1, stack_idx, chunk);
+                    remaining -= chunk;
+                    stack_idx += 1;
+                }
+                plans.push(plan);
+            }
+        }
+
+        if !plans.is_empty() {
             ent = ent.with_items(plans);
+        }
+
+        // Requester / buffer chest logistic request sections.
+        if !log.requests.is_empty() {
+            let filters: Vec<LogisticFilter> = log
+                .requests
+                .iter()
+                .enumerate()
+                .map(|(idx, (item_name, count))| LogisticFilter {
+                    index: Some((idx + 1) as u32),
+                    name: Some(item_name.clone()),
+                    quality: Some("normal".to_string()),
+                    comparator: Some("=".to_string()),
+                    count: Some(*count),
+                    signal: None,
+                    extra: Default::default(),
+                })
+                .collect();
+            ent = ent.with_request_filters(RequestFilters {
+                sections: vec![LogisticSection {
+                    index: 1,
+                    filters,
+                    group: None,
+                    active: Some(true),
+                    extra: Default::default(),
+                }],
+                extra: Default::default(),
+            });
+        }
+
+        // Inserter / entity filters.
+        if !log.filters.is_empty() {
+            ent.use_filters = Some(true);
+            ent.filters = Some(
+                log.filters
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, item_name)| EntityFilter {
+                        index: Some((idx + 1) as u32),
+                        name: Some(item_name.clone()),
+                        quality: Some("normal".to_string()),
+                        comparator: Some("=".to_string()),
+                        ..Default::default()
+                    })
+                    .collect(),
+            );
+        }
+
+        // Train stop station name.
+        if let Some(ref station) = log.station {
+            ent.station = Some(station.clone());
+        }
+
+        // Chest inventory slot limit (bar).
+        if let Some(bar) = log.bar {
+            ent.bar = Some(bar);
         }
 
         builder.push_entity(ent);
     }
 
     builder.build()
+}
+
+fn item_stack_size(name: &str) -> u32 {
+    match name {
+        "stone" | "coal" | "logistic-robot" | "construction-robot" | "wood" | "iron-ore"
+        | "copper-ore" | "uranium-ore" => 50,
+        "space-science-pack" => 2000,
+        "automation-science-pack"
+        | "logistic-science-pack"
+        | "military-science-pack"
+        | "chemical-science-pack"
+        | "production-science-pack"
+        | "utility-science-pack" => 200,
+        "steel-plate" | "copper-plate" | "iron-plate" | "plastic-bar" | "sulfur"
+        | "electronic-circuit" | "advanced-circuit" | "processing-unit" | "battery"
+        | "low-density-structure" | "copper-cable" | "iron-gear-wheel" | "iron-stick" => 100,
+        _ => 50,
+    }
 }
 
 /// Import any Factorio 2.0/2.1 `Blueprint` into a free-form `factorio_layout::Layout`.
@@ -325,7 +439,8 @@ pub fn blueprint_to_layout(
     recipes: &RecipeIndex,
     normalize_origin: bool,
 ) -> Layout {
-    let mut parsed: Vec<(EntitySpec, i32, i32, i32, i32)> = Vec::with_capacity(bp.entities.len());
+    let mut parsed: Vec<(EntitySpec, Logistics, i32, i32, i32, i32)> =
+        Vec::with_capacity(bp.entities.len());
     let mut min_x = i32::MAX;
     let mut min_y = i32::MAX;
     let mut max_x = i32::MIN;
@@ -346,6 +461,8 @@ pub fn blueprint_to_layout(
         let y = (ent.position.y - (fh as f64) * 0.5).round() as i32;
 
         let mut spec = EntitySpec::new(pid, x, y, dir);
+        let mut log = Logistics::default();
+
         if let Some(ref rname) = ent.recipe {
             if let Some(rid) = recipes.id(rname) {
                 spec = spec.with_recipe(rid);
@@ -354,16 +471,24 @@ pub fn blueprint_to_layout(
         if let Some(ref plans) = ent.items {
             let mut mods = Vec::new();
             for plan in plans {
+                let count: u32 = if plan.items.in_inventory.is_empty() {
+                    1
+                } else {
+                    plan.items.in_inventory.iter().map(|i| i.count.max(1)).sum()
+                };
                 if let Some(mid) = protos.module_id(&plan.id.name) {
-                    let count: u32 = if plan.items.in_inventory.is_empty() {
-                        1
-                    } else {
-                        plan.items.in_inventory.iter().map(|i| i.count.max(1)).sum()
-                    };
                     for _ in 0..count {
                         if mods.len() < p.module_slots as usize {
                             mods.push(mid);
                         }
+                    }
+                } else if p.name == "roboport" && plan.id.name == "logistic-robot" {
+                    log.robots = log.robots.saturating_add(count);
+                } else if !plan.id.name.is_empty() {
+                    if let Some(entry) = log.cargo.iter_mut().find(|(n, _)| n == &plan.id.name) {
+                        entry.1 = entry.1.saturating_add(count);
+                    } else {
+                        log.cargo.push((plan.id.name.clone(), count));
                     }
                 }
             }
@@ -371,24 +496,57 @@ pub fn blueprint_to_layout(
                 spec = spec.with_modules(&mods);
             }
         }
+        if let Some(ref rf) = ent.request_filters {
+            for section in &rf.sections {
+                if section.active == Some(false) {
+                    continue;
+                }
+                for f in &section.filters {
+                    let name = f
+                        .name
+                        .as_deref()
+                        .or_else(|| f.signal.as_ref().map(|s| s.name.as_str()));
+                    if let Some(item_name) = name {
+                        if !item_name.is_empty() {
+                            log.requests.push((item_name.to_string(), f.count.unwrap_or(1)));
+                        }
+                    }
+                }
+            }
+        }
+        if ent.use_filters != Some(false) {
+            if let Some(ref filters) = ent.filters {
+                for f in filters {
+                    let name = f
+                        .name
+                        .as_deref()
+                        .or_else(|| f.signal.as_ref().map(|s| s.name.as_str()));
+                    if let Some(item_name) = name {
+                        if !item_name.is_empty() {
+                            log.filters.push(item_name.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(ref station) = ent.station {
+            log.station = Some(station.clone());
+        }
         // Encode underground-belt output mode in tag bit 0 (0 = input, 1 = output)
         // so round-trips and physical belt verifiers preserve underground direction.
         if ent.entity_type.as_deref() == Some("output") {
             spec.tag = 1;
+        }
+        if let Some(bar) = ent.bar {
+            log.bar = Some(bar);
         }
 
         min_x = min_x.min(x);
         min_y = min_y.min(y);
         max_x = max_x.max(x + fw);
         max_y = max_y.max(y + fh);
-        parsed.push((spec, x, y, x + fw, y + fh));
+        parsed.push((spec, log, x, y, x + fw, y + fh));
     }
-
-    let (shift_x, shift_y) = if normalize_origin && !parsed.is_empty() {
-        (-min_x, -min_y)
-    } else {
-        (0, 0)
-    };
 
     let (w, h) = if let Some(snap) = bp.snap_to_grid {
         ((snap.x.round() as i32).max(1), (snap.y.round() as i32).max(1))
@@ -398,11 +556,38 @@ pub fn blueprint_to_layout(
         (1, 1)
     };
 
+    let (shift_x, shift_y) = if normalize_origin && !parsed.is_empty() {
+        if bp.snap_to_grid.is_some() {
+            if let Some(rel) = bp.position_relative_to_grid {
+                let rx = -rel.x.round() as i32;
+                let ry = -rel.y.round() as i32;
+                if min_x + rx >= 0 && min_y + ry >= 0 && max_x + rx <= w && max_y + ry <= h {
+                    (rx, ry)
+                } else if min_x >= 0 && min_y >= 0 && max_x <= w && max_y <= h {
+                    (0, 0)
+                } else {
+                    (-min_x, -min_y)
+                }
+            } else if min_x >= 0 && min_y >= 0 && max_x <= w && max_y <= h {
+                // Preserve positive margins within the explicit snap rectangle.
+                (0, 0)
+            } else {
+                (-min_x, -min_y)
+            }
+        } else {
+            (-min_x, -min_y)
+        }
+    } else {
+        (0, 0)
+    };
+
     let mut layout = Layout::new(w, h);
-    for (mut spec, _, _, _, _) in parsed {
+    for (mut spec, log, _, _, _, _) in parsed {
         spec.x += shift_x;
         spec.y += shift_y;
-        let _ = layout.insert(protos, spec);
+        if let Ok(id) = layout.insert(protos, spec) {
+            *layout.logistics_mut(id) = log;
+        }
     }
     layout
 }
@@ -562,12 +747,57 @@ pub fn evaluate_layout(
         beff_c: i32,
     }
 
+    #[derive(Hash, PartialEq, Eq)]
+    struct LabGroupKey {
+        proto: ProtoId,
+        mods: Modules,
+        beacons: u32,
+        beff_s: i32,
+        beff_c: i32,
+    }
+
+    // Count distinct powered beacons and detect whether any beacon is unpowered.
+    // IncrementalLayout includes unpowered beacons in report.beacon_count/beacon_effect,
+    // so if any beacon is unpowered we compute powered-only beacon incidence for machines/labs.
+    let mut distinct_powered_beacons = 0.0f64;
+    let mut has_unpowered_beacon = false;
+    let mut powered_beacon_tx: Vec<(factorio_layout::Rect, factorio_layout::Effect)> = Vec::new();
+    for id in layout.ids() {
+        let p = protos.get(layout.proto(id));
+        if let Role::Beacon {
+            supply_distance,
+            distribution_effectivity_permille,
+        } = p.role
+        {
+            let powered =
+                !p.powered || report.power_cover.get(id as usize).copied().unwrap_or(0) > 0;
+            if powered {
+                distinct_powered_beacons += 1.0;
+                let br = layout.rect(protos, id).expand(supply_distance);
+                let mut sum = factorio_layout::Effect::default();
+                for mid in layout.modules(id).iter() {
+                    if let Some(mp) = protos.modules.get(mid as usize) {
+                        if mp.allowed_in_beacon {
+                            sum.add(&mp.effect);
+                        }
+                    }
+                }
+                let tx = factorio_layout::Effect {
+                    speed: sum.speed * distribution_effectivity_permille,
+                    productivity: sum.productivity * distribution_effectivity_permille,
+                    consumption: sum.consumption * distribution_effectivity_permille,
+                    pollution: sum.pollution * distribution_effectivity_permille,
+                };
+                powered_beacon_tx.push((br, tx));
+            } else {
+                has_unpowered_beacon = true;
+            }
+        }
+    }
+
     let mut machine_groups: HashMap<GroupKey, usize> = HashMap::new();
+    let mut lab_group_counts: HashMap<LabGroupKey, usize> = HashMap::new();
     let mut lab_count = 0usize;
-    let mut lab_speed_sum = 0.0;
-    let mut lab_prod_sum = 0.0;
-    let mut lab_active_w_sum = 0.0;
-    let mut lab_beacons_total = 0usize;
     let mut sample_lab_loadout: Option<ModuleLoadout> = None;
 
     let mut roboport_count = 0.0;
@@ -592,35 +822,38 @@ pub fn evaluate_layout(
                     // Unpowered machines contribute 0 crafting speed!
                     continue;
                 }
-                let b_cnt = report.beacon_count.get(id as usize).copied().unwrap_or(0);
-                let b_eff = report
-                    .beacon_effect
-                    .get(id as usize)
-                    .copied()
-                    .unwrap_or_default();
+                let (b_cnt, b_eff) = if has_unpowered_beacon {
+                    let mr = layout.rect(protos, id);
+                    let mut cnt = 0u32;
+                    let mut eff = factorio_layout::Effect::default();
+                    for (br, tx) in &powered_beacon_tx {
+                        if br.intersects(&mr) {
+                            cnt += 1;
+                            eff.add(tx);
+                        }
+                    }
+                    (cnt, eff)
+                } else {
+                    (
+                        report.beacon_count.get(id as usize).copied().unwrap_or(0),
+                        report
+                            .beacon_effect
+                            .get(id as usize)
+                            .copied()
+                            .unwrap_or_default(),
+                    )
+                };
 
                 if p.name == "lab" {
-                    let loadout = loadout_from_layout(protos, layout.modules(id), b_cnt, b_eff);
-                    let lr = crate::beacon::lab_rates(
-                        60.0,
-                        1.0,
-                        &loadout,
-                        &beacon_phys,
-                        1.0,
-                        catalog
-                            .research_bonus("laboratory-speed")
-                            .unwrap_or(LAB_SPEED_RESEARCH_BONUS_L6),
-                    );
-                    let lspec = machine_spec_from_catalog(catalog, "lab");
-                    let lp = crate::beacon::machine_physics(lspec, &loadout, &beacon_phys, true);
+                    let key = LabGroupKey {
+                        proto: pid,
+                        mods: layout.modules(id),
+                        beacons: b_cnt,
+                        beff_s: b_eff.speed,
+                        beff_c: b_eff.consumption,
+                    };
+                    *lab_group_counts.entry(key).or_insert(0) += 1;
                     lab_count += 1;
-                    lab_speed_sum += lr.packs_per_minute_per_type;
-                    lab_prod_sum += lp.productivity;
-                    lab_active_w_sum += lp.active_power_watts;
-                    lab_beacons_total += b_cnt as usize;
-                    if sample_lab_loadout.is_none() {
-                        sample_lab_loadout = Some(loadout);
-                    }
                 } else if let Some(rid) = layout.recipe(id) {
                     let key = GroupKey {
                         proto: pid,
@@ -667,8 +900,21 @@ pub fn evaluate_layout(
         }
     }
 
-    let mut assignments = Vec::with_capacity(machine_groups.len());
-    for (k, count) in machine_groups {
+    // Sort machine groups deterministically so LP column order does not depend on HashMap seeding.
+    let mut sorted_machine_groups: Vec<(GroupKey, usize)> = machine_groups.into_iter().collect();
+    sorted_machine_groups.sort_by(|(a, _), (b, _)| {
+        (a.recipe, a.proto, a.beacons, a.beff_s, a.beff_c, a.mods.0).cmp(&(
+            b.recipe,
+            b.proto,
+            b.beacons,
+            b.beff_s,
+            b.beff_c,
+            b.mods.0,
+        ))
+    });
+
+    let mut assignments = Vec::with_capacity(sorted_machine_groups.len());
+    for (k, count) in sorted_machine_groups {
         let p = protos.get(k.proto);
         let mspec = machine_spec_from_catalog(catalog, &p.name);
         let loadout = loadout_from_layout(
@@ -690,8 +936,43 @@ pub fn evaluate_layout(
         });
     }
 
-    // Build effective average lab loadout if heterogeneous beacons hit labs.
-    let _ = (lab_speed_sum, lab_prod_sum, lab_active_w_sum, lab_beacons_total);
+    // Build exact per-group lab specs so heterogeneous lab beacon/module loadouts
+    // get exact summed speed, productivity, and active/idle power.
+    let mut sorted_lab_groups: Vec<(LabGroupKey, usize)> = lab_group_counts.into_iter().collect();
+    sorted_lab_groups.sort_by(|(a, _), (b, _)| {
+        (a.proto, a.beacons, a.beff_s, a.beff_c, a.mods.0).cmp(&(
+            b.proto,
+            b.beacons,
+            b.beff_s,
+            b.beff_c,
+            b.mods.0,
+        ))
+    });
+    let mut lab_groups = Vec::with_capacity(sorted_lab_groups.len());
+    for (k, count) in sorted_lab_groups {
+        let p = protos.get(k.proto);
+        let lspec = machine_spec_from_catalog(catalog, &p.name);
+        let loadout = loadout_from_layout(
+            protos,
+            k.mods,
+            k.beacons,
+            factorio_layout::Effect {
+                speed: k.beff_s,
+                productivity: 0,
+                consumption: k.beff_c,
+                pollution: 0,
+            },
+        );
+        if sample_lab_loadout.is_none() {
+            sample_lab_loadout = Some(loadout.clone());
+        }
+        lab_groups.push(crate::LabGroup {
+            count: count as f64,
+            machine: lspec,
+            loadout,
+        });
+    }
+
     let lab_setup = LabSetup {
         count: lab_count as f64,
         loadout: sample_lab_loadout
@@ -784,7 +1065,22 @@ pub fn evaluate_layout(
         footprint_tiles: (layout.width as f64) * (layout.height as f64),
     };
 
-    let analytical = evaluate_analytical(&analytical_input)?;
+    let beacon_watts_each = catalog
+        .entity("beacon")
+        .and_then(|e| e.energy_usage_kw)
+        .map(|kw| kw * 1000.0)
+        .unwrap_or(crate::beacon::BEACON_ENERGY_WATTS);
+    let lab_research_bonus = catalog
+        .research_bonus("laboratory-speed")
+        .unwrap_or(LAB_SPEED_RESEARCH_BONUS_L6);
+    let overrides = crate::ExactLayoutOverrides {
+        distinct_beacon_count: Some(distinct_powered_beacons),
+        beacon_watts_each: Some(beacon_watts_each),
+        lab_groups: Some(lab_groups),
+        lab_speed_research_bonus: Some(lab_research_bonus),
+    };
+
+    let analytical = crate::evaluate_analytical_with_overrides(&analytical_input, &overrides)?;
     Ok(LayoutEvalReport {
         geometry: report,
         fluids,
@@ -1152,4 +1448,614 @@ pub fn build_sample_150spm_layout(
     }
 
     layout
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn load_catalog() -> Catalog {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../data/catalog.json");
+        Catalog::load(&path).expect("load data/catalog.json")
+    }
+
+    #[test]
+    fn roundtrip_executable_logistics_plans_and_margins() {
+        let catalog = load_catalog();
+        let protos = proto_table_from_catalog(&catalog);
+        let recipes = RecipeIndex::from_catalog(&catalog);
+
+        // 60x60 stamp with intentional positive margins around all entities.
+        let mut layout = Layout::new(60, 60);
+
+        let pid_req = protos.id("requester-chest").unwrap();
+        let pid_port = protos.id("roboport").unwrap();
+        let pid_ins = protos.id("bulk-inserter").unwrap();
+        let pid_stop = protos.id("train-stop").unwrap();
+        let pid_wagon = protos.id("cargo-wagon").unwrap();
+
+        // Requester chest at (10, 12) with multiple logistic requests.
+        let req_id = layout
+            .insert(&protos, EntitySpec::new(pid_req, 10, 12, NORTH))
+            .unwrap();
+        layout.logistics_mut(req_id).requests = vec![
+            ("iron-plate".to_string(), 200),
+            ("copper-plate".to_string(), 150),
+        ];
+
+        // Roboport at (28, 28) with 125 logistic robots -> must split into 50-robot slots (50, 50, 25).
+        let port_id = layout
+            .insert(&protos, EntitySpec::new(pid_port, 28, 28, NORTH))
+            .unwrap();
+        layout.logistics_mut(port_id).robots = 125;
+
+        // Filtered bulk inserter at (14, 12) facing SOUTH.
+        let ins_id = layout
+            .insert(&protos, EntitySpec::new(pid_ins, 14, 12, SOUTH))
+            .unwrap();
+        layout.logistics_mut(ins_id).filters = vec!["iron-plate".to_string()];
+
+        // Train stop at (22, 4) -> center (23, 5) with station name.
+        let stop_id = layout
+            .insert(&protos, EntitySpec::new(pid_stop, 22, 4, EAST))
+            .unwrap();
+        layout.logistics_mut(stop_id).station = Some("Drop-East".to_string());
+
+        // Eastbound cargo wagon at center (13, 2) -> top-left (10, 1) with 3 items x 100.
+        let wagon_id = layout
+            .insert(&protos, EntitySpec::new(pid_wagon, 10, 1, EAST))
+            .unwrap();
+        layout.logistics_mut(wagon_id).cargo = vec![
+            ("space-science-pack".to_string(), 100),
+            ("stone".to_string(), 100),
+            ("coal".to_string(), 100),
+        ];
+
+        let bp = layout_to_blueprint(&layout, &protos, &recipes, "logistics-roundtrip");
+
+        // Verify blueprint JSON carries exact executable plans.
+        let bp_req = bp.entities.iter().find(|e| e.name == "requester-chest").unwrap();
+        let rf = bp_req.request_filters.as_ref().expect("request_filters");
+        assert_eq!(rf.sections.len(), 1);
+        assert_eq!(rf.sections[0].filters.len(), 2);
+        assert_eq!(rf.sections[0].filters[0].name.as_deref(), Some("iron-plate"));
+        assert_eq!(rf.sections[0].filters[0].count, Some(200));
+
+        let bp_port = bp.entities.iter().find(|e| e.name == "roboport").unwrap();
+        let port_plans = bp_port.items.as_ref().expect("roboport robot plan");
+        assert_eq!(port_plans.len(), 1);
+        assert_eq!(port_plans[0].id.name, "logistic-robot");
+        let slots: Vec<(u32, i32, u32)> = port_plans[0]
+            .items
+            .in_inventory
+            .iter()
+            .map(|s| (s.inventory, s.stack, s.count))
+            .collect();
+        assert_eq!(slots, vec![(1, 0, 50), (1, 1, 50), (1, 2, 25)]);
+
+        let bp_ins = bp.entities.iter().find(|e| e.name == "bulk-inserter").unwrap();
+        assert_eq!(bp_ins.use_filters, Some(true));
+        assert_eq!(
+            bp_ins.filters.as_ref().unwrap()[0].name.as_deref(),
+            Some("iron-plate")
+        );
+
+        let bp_stop = bp.entities.iter().find(|e| e.name == "train-stop").unwrap();
+        assert_eq!(bp_stop.station.as_deref(), Some("Drop-East"));
+
+        let bp_wagon = bp.entities.iter().find(|e| e.name == "cargo-wagon").unwrap();
+        // Cargo wagon rotated EAST has 5x2 tile footprint from (10, 1) -> center (12.5, 2.0).
+        assert_eq!(bp_wagon.position, Position::new(12.5, 2.0));
+        let wagon_plans = bp_wagon.items.as_ref().expect("wagon cargo plans");
+        assert_eq!(wagon_plans.len(), 3);
+        // Distinct stack indices across all cargo items in the wagon (inventory 1).
+        let mut used_stacks = HashSet::new();
+        for plan in wagon_plans {
+            for inv in &plan.items.in_inventory {
+                assert_eq!(inv.inventory, 1);
+                assert!(used_stacks.insert(inv.stack), "duplicate wagon stack {}", inv.stack);
+            }
+        }
+
+        // Roundtrip through wire string AND normalize_origin=true must preserve margins + all logistics!
+        let encoded = bp.encode();
+        let decoded = Blueprint::decode(&encoded).unwrap();
+        let rt = blueprint_to_layout(&decoded, &protos, &recipes, true);
+
+        assert_eq!(rt.width, 60);
+        assert_eq!(rt.height, 60);
+        assert_eq!(rt.len(), layout.len());
+
+        // Margins preserved: entities stayed at their exact coordinates (not shifted to 0,0).
+        let find_by_name = |l: &Layout, name: &str| {
+            l.ids()
+                .find(|&id| protos.get(l.proto(id)).name == name)
+                .unwrap()
+        };
+        let rt_req = find_by_name(&rt, "requester-chest");
+        assert_eq!(rt.pos(rt_req), (10, 12));
+        assert_eq!(rt.logistics(rt_req), layout.logistics(req_id));
+
+        let rt_port = find_by_name(&rt, "roboport");
+        assert_eq!(rt.pos(rt_port), (28, 28));
+        assert_eq!(rt.logistics(rt_port), layout.logistics(port_id));
+
+        let rt_ins = find_by_name(&rt, "bulk-inserter");
+        assert_eq!(rt.pos(rt_ins), (14, 12));
+        assert_eq!(rt.dir(rt_ins), SOUTH);
+        assert_eq!(rt.logistics(rt_ins), layout.logistics(ins_id));
+
+        let rt_stop = find_by_name(&rt, "train-stop");
+        assert_eq!(rt.pos(rt_stop), (22, 4));
+        assert_eq!(rt.logistics(rt_stop), layout.logistics(stop_id));
+
+        let rt_wagon = find_by_name(&rt, "cargo-wagon");
+        assert_eq!(rt.pos(rt_wagon), (10, 1));
+        assert_eq!(rt.dir(rt_wagon), EAST);
+        assert_eq!(rt.logistics(rt_wagon), layout.logistics(wagon_id));
+
+        // Second export matches first export identically.
+        let bp2 = layout_to_blueprint(&rt, &protos, &recipes, "logistics-roundtrip");
+        assert_eq!(bp2, bp);
+    }
+
+    #[test]
+    fn train_standard_eastbound_alignment_and_roundtrip() {
+        let catalog = load_catalog();
+        let protos = proto_table_from_catalog(&catalog);
+        let recipes = RecipeIndex::from_catalog(&catalog);
+
+        // Horizontal eastbound stop center (X, Y) both odd integers: (25, 7).
+        let stop_x = 25i32;
+        let stop_y = 7i32;
+        let rail_y = stop_y - 2; // Rail centres are odd, just like the stop.
+        let mut layout = Layout::new(32, 16);
+
+        let pid_stop = protos.id("train-stop").unwrap();
+        let pid_rail = protos.id("straight-rail").unwrap();
+        let pid_wagon = protos.id("cargo-wagon").unwrap();
+        let pid_ins = protos.id("bulk-inserter").unwrap();
+        let pid_prov = protos.id("passive-provider-chest").unwrap();
+
+        // Stop center (25, 7) -> 2x2 top-left (24, 6).
+        let sid = layout
+            .insert(&protos, EntitySpec::new(pid_stop, stop_x - 1, stop_y - 1, EAST))
+            .unwrap();
+        layout.logistics_mut(sid).station = Some("Supply-In".to_string());
+
+        let mut rx = stop_x - 22;
+        while rx <= stop_x {
+            assert_eq!(rx % 2, 1);
+            assert_eq!(rail_y % 2, 1);
+            layout
+                .insert(&protos, EntitySpec::new(pid_rail, rx - 1, rail_y - 1, EAST))
+                .unwrap();
+            rx += 2;
+        }
+
+        // Half-tile centres at seven-tile spacing, leaving one length for the locomotive.
+        let w1_items = [
+            ("space-science-pack", 100u32),
+            ("stone", 100u32),
+            ("coal", 100u32),
+        ];
+        let w2_items = [
+            ("steel-plate", 100u32),
+            ("copper-plate", 100u32),
+            ("iron-plate", 100u32),
+        ];
+
+        for (wagon_cx, items) in [(stop_x - 10, &w1_items), (stop_x - 17, &w2_items)] {
+            // The 5x2 eastbound footprint is centred at wagon_cx - 0.5.
+            let wid = layout
+                .insert(
+                    &protos,
+                    EntitySpec::new(pid_wagon, wagon_cx - 3, rail_y - 1, EAST),
+                )
+                .unwrap();
+            layout.logistics_mut(wid).cargo = items
+                .iter()
+                .map(|(name, qty)| ((*name).to_string(), *qty))
+                .collect();
+
+            // 1 filtered bulk arm per item unloading south into a passive provider chest.
+            for (idx, (item_name, _)) in items.iter().enumerate() {
+                let ix = (wagon_cx - 2) + idx as i32;
+                let iy = rail_y + 1; // directly south of wagon rect [rail_y-1, rail_y+1)
+                let ins_id = layout
+                    .insert(&protos, EntitySpec::new(pid_ins, ix, iy, NORTH))
+                    .unwrap();
+                layout.logistics_mut(ins_id).filters = vec![(*item_name).to_string()];
+                layout
+                    .insert(&protos, EntitySpec::new(pid_prov, ix, iy + 1, NORTH))
+                    .unwrap();
+            }
+        }
+
+        // IncrementalLayout must accept the entire eastbound train standard with zero rail misalignment or conflicts.
+        let mut inc = IncrementalLayout::from_layout(protos.clone(), layout.clone()).unwrap();
+        let rep = inc.report();
+        assert_eq!(rep.out_of_bounds, 0, "out_of_bounds");
+        assert_eq!(rep.conflict_tiles, 0, "conflict_tiles");
+        assert_eq!(rep.rail_misaligned, 0, "rail_misaligned");
+        assert!(!rep.rail_odd_dims(), "even stamp dims required for rails");
+
+        // Export to blueprint and verify exact Factorio centers.
+        let bp = layout_to_blueprint(&layout, &protos, &recipes, "train-standard");
+        let stop_ent = bp.entities.iter().find(|e| e.name == "train-stop").unwrap();
+        assert_eq!(stop_ent.position, Position::new(stop_x as f64, stop_y as f64));
+
+        let mut rail_xs: Vec<f64> = bp
+            .entities
+            .iter()
+            .filter(|e| e.name == "straight-rail")
+            .map(|e| {
+                assert_eq!(e.position.y, rail_y as f64);
+                e.position.x
+            })
+            .collect();
+        rail_xs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let expected_rails: Vec<f64> = ((stop_x - 22)..=stop_x)
+            .step_by(2)
+            .map(|v| v as f64)
+            .collect();
+        assert_eq!(rail_xs, expected_rails);
+
+        let mut wagon_centers: Vec<(f64, f64)> = bp
+            .entities
+            .iter()
+            .filter(|e| e.name == "cargo-wagon")
+            .map(|e| (e.position.x, e.position.y))
+            .collect();
+        wagon_centers.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+        assert_eq!(
+            wagon_centers,
+            vec![
+                ((stop_x - 17) as f64 - 0.5, rail_y as f64),
+                ((stop_x - 10) as f64 - 0.5, rail_y as f64),
+            ]
+        );
+
+        // Full encode -> decode -> blueprint_to_layout -> layout_to_blueprint roundtrip.
+        let decoded = Blueprint::decode(&bp.encode()).unwrap();
+        let rt = blueprint_to_layout(&decoded, &protos, &recipes, true);
+        let bp2 = layout_to_blueprint(&rt, &protos, &recipes, "train-standard");
+        assert_eq!(bp2, bp);
+    }
+}
+
+#[cfg(test)]
+mod eval_regression_tests {
+    use super::*;
+    use crate::beacon::BEACON_ENERGY_WATTS;
+    use std::path::PathBuf;
+
+    fn load_catalog() -> Catalog {
+        let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        p.pop();
+        p.pop();
+        p.push("data/catalog.json");
+        Catalog::load(&p).expect("load data/catalog.json")
+    }
+
+    #[test]
+    fn beacon_billing_counts_distinct_powered_beacons_once() {
+        let catalog = load_catalog();
+        let protos = proto_table_from_catalog(&catalog);
+        let recipes = RecipeIndex::from_catalog(&catalog);
+
+        let pid_sub = protos.id("substation").unwrap();
+        let pid_am3 = protos.id("assembling-machine-3").unwrap();
+        let pid_bcn = protos.id("beacon").unwrap();
+        let rid_gear = recipes.id("iron-gear-wheel").unwrap();
+        let m_spd2 = protos.module_id("speed-module-2").unwrap();
+
+        let cfg = LayoutEvalConfig {
+            default_robot_fraction: 0.0,
+            ..LayoutEvalConfig::default()
+        };
+
+        // Scenario A: two powered AM3s sharing a single powered beacon must incur 480 kW,
+        // not 960 kW (two beacon-to-machine links).
+        let mut shared = Layout::new(24, 24);
+        shared.insert(&protos, EntitySpec::new(pid_sub, 10, 10, NORTH)).unwrap();
+        shared
+            .insert(
+                &protos,
+                EntitySpec::new(pid_bcn, 10, 12, NORTH).with_modules(&[m_spd2, m_spd2]),
+            )
+            .unwrap();
+        shared
+            .insert(&protos, EntitySpec::new(pid_am3, 7, 12, NORTH).with_recipe(rid_gear))
+            .unwrap();
+        shared
+            .insert(&protos, EntitySpec::new(pid_am3, 13, 12, NORTH).with_recipe(rid_gear))
+            .unwrap();
+
+        let res_shared = evaluate_layout(&shared, &protos, &catalog, &recipes, &cfg).unwrap();
+        assert!(
+            (res_shared.analytical.power.beacon_w - BEACON_ENERGY_WATTS).abs() < 1e-3,
+            "1 shared beacon must bill {} W, got {} W",
+            BEACON_ENERGY_WATTS,
+            res_shared.analytical.power.beacon_w
+        );
+
+        // Scenario B: two powered beacons serving zero machines still draw 2 * 480 kW = 960 kW.
+        let mut idle_beacons = Layout::new(24, 24);
+        idle_beacons.insert(&protos, EntitySpec::new(pid_sub, 10, 10, NORTH)).unwrap();
+        idle_beacons
+            .insert(
+                &protos,
+                EntitySpec::new(pid_bcn, 6, 12, NORTH).with_modules(&[m_spd2, m_spd2]),
+            )
+            .unwrap();
+        idle_beacons
+            .insert(
+                &protos,
+                EntitySpec::new(pid_bcn, 14, 12, NORTH).with_modules(&[m_spd2, m_spd2]),
+            )
+            .unwrap();
+
+        let res_idle = evaluate_layout(&idle_beacons, &protos, &catalog, &recipes, &cfg).unwrap();
+        assert!(
+            (res_idle.analytical.power.beacon_w - 2.0 * BEACON_ENERGY_WATTS).abs() < 1e-3,
+            "2 powered beacons with 0 machines must bill {} W, got {} W",
+            2.0 * BEACON_ENERGY_WATTS,
+            res_idle.analytical.power.beacon_w
+        );
+
+        // Scenario C: an unpowered beacon outside substation reach whose aura overlaps a powered
+        // lab must draw 0 W and transmit no speed bonus to the lab.
+        let pid_lab = protos.id("lab").unwrap();
+        let m_prod2 = protos.module_id("productivity-module-2").unwrap();
+        // Substation at (2, 10) covers x in [0..12), y in [2..20).
+        // Lab at (9, 10) occupies x in [9..12) -> powered.
+        // Beacon at (12, 10) occupies x in [12..15) -> outside substation reach (unpowered),
+        // but its 9x9 effect box [9..18) overlaps the lab at [9..12).
+        let mut unpowered_bcn = Layout::new(30, 30);
+        unpowered_bcn.insert(&protos, EntitySpec::new(pid_sub, 2, 10, NORTH)).unwrap();
+        unpowered_bcn
+            .insert(
+                &protos,
+                EntitySpec::new(pid_lab, 9, 10, NORTH).with_modules(&[m_prod2, m_prod2]),
+            )
+            .unwrap();
+        unpowered_bcn
+            .insert(
+                &protos,
+                EntitySpec::new(pid_bcn, 12, 10, NORTH).with_modules(&[m_spd2, m_spd2]),
+            )
+            .unwrap();
+
+        let res_unp = evaluate_layout(&unpowered_bcn, &protos, &catalog, &recipes, &cfg).unwrap();
+        assert!(
+            res_unp.analytical.power.beacon_w.abs() < 1e-6,
+            "unpowered beacon must bill 0 W, got {} W",
+            res_unp.analytical.power.beacon_w
+        );
+        // Unbeaconed lab with 2x Prod 2 & Lab Speed 6: 3.5 * 0.8 = 2.8 packs/min.
+        assert!(
+            (res_unp.analytical.lab.packs_per_minute_per_type - 2.8).abs() < 1e-6,
+            "unpowered beacon must not buff lab speed: expected 2.8, got {}",
+            res_unp.analytical.lab.packs_per_minute_per_type
+        );
+    }
+
+    #[test]
+    fn heterogeneous_labs_have_exact_speed_productivity_and_power() {
+        let catalog = load_catalog();
+        let protos = proto_table_from_catalog(&catalog);
+        let recipes = RecipeIndex::from_catalog(&catalog);
+
+        let pid_lab = protos.id("lab").unwrap();
+        let pid_bcn = protos.id("beacon").unwrap();
+        let m_prod2 = protos.module_id("productivity-module-2").unwrap();
+        let m_spd2 = protos.module_id("speed-module-2").unwrap();
+
+        // Start from the valid ~150 SPM sample layout so all 6 produced science packs have
+        // ample production capacity, then strip all existing labs and beacons and place two
+        // heterogeneous labs so the labs are 100% the bottleneck.
+        let mut base = build_sample_150spm_layout(&catalog, &protos, &recipes);
+        let strip_ids: Vec<EntityId> = base
+            .ids()
+            .filter(|&id| {
+                let name = protos.get(base.proto(id)).name.as_str();
+                name == "lab" || name == "beacon"
+            })
+            .collect();
+        for id in strip_ids {
+            base.remove(id).unwrap();
+        }
+
+        let mut occ = vec![false; (base.width * base.height) as usize];
+        for id in base.ids() {
+            let r = base.rect(&protos, id);
+            for y in r.y0.max(0)..r.y1.min(base.height) {
+                for x in r.x0.max(0)..r.x1.min(base.width) {
+                    occ[(y * base.width + x) as usize] = true;
+                }
+            }
+        }
+        let is_free = |occ: &[bool], x: i32, y: i32, w: i32, h: i32| -> bool {
+            if x < 0 || y < 0 || x + w > base.width || y + h > base.height {
+                return false;
+            }
+            for dy in 0..h {
+                for dx in 0..w {
+                    if occ[((y + dy) * base.width + (x + dx)) as usize] {
+                        return false;
+                    }
+                }
+            }
+            true
+        };
+
+        // Pick a 6x3 free block for [Lab B (3x3) | Beacon (3x3)] and a distant 3x3 for Lab A.
+        let mut lab_b_pos = None;
+        'outer_b: for y in 0..base.height - 3 {
+            for x in 0..base.width - 6 {
+                if is_free(&occ, x, y, 6, 3) {
+                    lab_b_pos = Some((x, y));
+                    break 'outer_b;
+                }
+            }
+        }
+        let (bx, by) = lab_b_pos.expect("free 6x3 block for Lab B + Beacon");
+        let bcn_pos = (bx + 3, by);
+
+        let mut lab_a_pos = None;
+        'outer_a: for y in (0..base.height - 3).rev() {
+            for x in (0..base.width - 3).rev() {
+                // Keep Lab A strictly outside the beacon's 9x9 effect box [bcn_x-3..bcn_x+6).
+                if (x + 3 <= bcn_pos.0 - 3 || x >= bcn_pos.0 + 6 || y + 3 <= bcn_pos.1 - 3 || y >= bcn_pos.1 + 6)
+                    && is_free(&occ, x, y, 3, 3)
+                {
+                    lab_a_pos = Some((x, y));
+                    break 'outer_a;
+                }
+            }
+        }
+        let (ax, ay) = lab_a_pos.expect("free 3x3 block for isolated Lab A");
+
+        let cfg = LayoutEvalConfig {
+            default_robot_fraction: 0.0,
+            ..LayoutEvalConfig::default()
+        };
+
+        // Build two layouts with identical entities but opposite lab insertion order (A then B vs B then A).
+        let mut layout_ab = base.clone();
+        layout_ab
+            .insert(&protos, EntitySpec::new(pid_bcn, bcn_pos.0, bcn_pos.1, NORTH).with_modules(&[m_spd2, m_spd2]))
+            .unwrap();
+        layout_ab
+            .insert(&protos, EntitySpec::new(pid_lab, ax, ay, NORTH).with_modules(&[m_prod2, m_prod2]))
+            .unwrap();
+        layout_ab
+            .insert(&protos, EntitySpec::new(pid_lab, bx, by, NORTH).with_modules(&[m_spd2, m_spd2]))
+            .unwrap();
+
+        let mut layout_ba = base.clone();
+        layout_ba
+            .insert(&protos, EntitySpec::new(pid_bcn, bcn_pos.0, bcn_pos.1, NORTH).with_modules(&[m_spd2, m_spd2]))
+            .unwrap();
+        layout_ba
+            .insert(&protos, EntitySpec::new(pid_lab, bx, by, NORTH).with_modules(&[m_spd2, m_spd2]))
+            .unwrap();
+        layout_ba
+            .insert(&protos, EntitySpec::new(pid_lab, ax, ay, NORTH).with_modules(&[m_prod2, m_prod2]))
+            .unwrap();
+
+        // Lab A (2x Prod 2, 0 beacons):
+        //   speed_mult = 1.0 - 0.20 = 0.80 -> 3.5 * 0.80 = 2.8 packs/min, prod = 0.12
+        //   active_w = 60_000 * (1.0 + 1.20) = 132_000 W
+        // Lab B (2x Speed 2, 1 beacon with 2x Speed 2):
+        //   beacon_speed = 1.5 * 1.0 * 0.60 = 0.90
+        //   speed_mult = 1.0 + 0.60 + 0.90 = 2.50 -> 3.5 * 2.50 = 8.75 packs/min, prod = 0.0
+        //   beacon_cons = 1.5 * 1.0 * 1.20 = 1.80
+        //   active_w = 60_000 * (1.0 + 1.20 + 1.80) = 240_000 W
+        let expected_spm = 2.8 + 8.75; // 11.55 SPM
+        let expected_units = 2.8 * 1.12 + 8.75 * 1.0; // 11.886 research units/min
+
+        let eval_ab = evaluate_layout(&layout_ab, &protos, &catalog, &recipes, &cfg).unwrap();
+        let eval_ba = evaluate_layout(&layout_ba, &protos, &catalog, &recipes, &cfg).unwrap();
+
+        assert!(
+            (eval_ab.analytical.spm - expected_spm).abs() < 1e-6,
+            "heterogeneous labs AB SPM: expected {}, got {}",
+            expected_spm,
+            eval_ab.analytical.spm
+        );
+        assert!(
+            (eval_ba.analytical.spm - expected_spm).abs() < 1e-6,
+            "heterogeneous labs BA SPM: expected {}, got {}",
+            expected_spm,
+            eval_ba.analytical.spm
+        );
+        assert!(
+            (eval_ab.analytical.research_units_per_min - expected_units).abs() < 1e-6,
+            "heterogeneous labs research_units_per_min: expected {}, got {}",
+            expected_units,
+            eval_ab.analytical.research_units_per_min
+        );
+        assert!(
+            (eval_ab.analytical.power.total_w - eval_ba.analytical.power.total_w).abs() < 1e-3,
+            "lab insertion order changed power: AB={} W vs BA={} W",
+            eval_ab.analytical.power.total_w,
+            eval_ba.analytical.power.total_w
+        );
+        assert!(
+            (eval_ab.analytical.power.beacon_w - BEACON_ENERGY_WATTS).abs() < 1e-3,
+            "expected 1 beacon = {} W, got {} W",
+            BEACON_ENERGY_WATTS,
+            eval_ab.analytical.power.beacon_w
+        );
+
+        let mut layout_a_only = base.clone();
+        layout_a_only
+            .insert(&protos, EntitySpec::new(pid_bcn, bcn_pos.0, bcn_pos.1, NORTH).with_modules(&[m_spd2, m_spd2]))
+            .unwrap();
+        layout_a_only
+            .insert(&protos, EntitySpec::new(pid_lab, ax, ay, NORTH).with_modules(&[m_prod2, m_prod2]))
+            .unwrap();
+        let eval_a_only = evaluate_layout(&layout_a_only, &protos, &catalog, &recipes, &cfg).unwrap();
+        let non_lab_w_per_spm = (eval_a_only.analytical.power.machine_active_w - 132_000.0) / 2.8;
+        let expected_ab_machine_active_w = non_lab_w_per_spm * expected_spm + (132_000.0 + 240_000.0);
+        assert!(
+            (eval_ab.analytical.power.machine_active_w - expected_ab_machine_active_w).abs() < 1.0,
+            "heterogeneous labs active power mismatch: expected {} W, got {} W",
+            expected_ab_machine_active_w,
+            eval_ab.analytical.power.machine_active_w
+        );
+
+        // Zero labs -> 0 SPM and 0 active power.
+        let eval_zero = evaluate_layout(&base, &protos, &catalog, &recipes, &cfg).unwrap();
+        assert!(eval_zero.analytical.spm.abs() < 1e-9);
+        assert!(eval_zero.analytical.power.machine_active_w.abs() < 1e-6);
+    }
+
+    #[test]
+    fn sample_150spm_layout_bills_distinct_beacons_once_and_matches_compiled_power() {
+        let catalog = load_catalog();
+        let protos = proto_table_from_catalog(&catalog);
+        let recipes = RecipeIndex::from_catalog(&catalog);
+        let layout = build_sample_150spm_layout(&catalog, &protos, &recipes);
+
+        let physical_beacons = layout
+            .ids()
+            .filter(|&id| matches!(protos.get(layout.proto(id)).role, Role::Beacon { .. }))
+            .count();
+
+        let cfg = LayoutEvalConfig {
+            robot_count: 2000.0,
+            default_robot_fraction: 0.0,
+            ..LayoutEvalConfig::default()
+        };
+        let eval = evaluate_layout(&layout, &protos, &catalog, &recipes, &cfg).unwrap();
+        assert!(
+            (eval.analytical.power.beacon_w - (physical_beacons as f64) * BEACON_ENERGY_WATTS)
+                .abs()
+                < 1e-3,
+            "expected {} physical beacons ({} W), got {} W",
+            physical_beacons,
+            (physical_beacons as f64) * BEACON_ENERGY_WATTS,
+            eval.analytical.power.beacon_w
+        );
+
+        let mut cg = crate::compiled::CompiledGraph::rebuild(&layout, &protos, &catalog, &recipes);
+        cg.base_loaded_tiles_per_set = 0.0;
+        let fast = cg.eval_cached();
+        let eval_mw = eval.analytical.power.total_w * 1e-6;
+        let rel_pwr_err = (fast.power_mw - eval_mw).abs() / eval_mw.max(1e-9);
+        // CompiledGraph uses average per-recipe utilization while the simplex LP can pick
+        // a different heterogeneous-beacon vertex (~1% delta); beacon_w above is exact.
+        assert!(
+            rel_pwr_err < 0.02,
+            "CompiledGraph power ({:.4} MW) diverged from evaluate_layout ({:.4} MW), rel_err={:.3e}",
+            fast.power_mw,
+            eval_mw,
+            rel_pwr_err
+        );
+    }
 }

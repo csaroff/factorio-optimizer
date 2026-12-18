@@ -1,5 +1,6 @@
 //! Track 1 candidate synthesizers for Phase 2 Bake-off B (one isolated file per model).
 
+pub mod baseline;
 pub mod astra_med;
 pub mod astra_high;
 pub mod opus_med;
@@ -13,6 +14,7 @@ use crate::synth::FreeFormSynthesizer;
 
 pub fn all_candidates() -> Vec<Box<dyn FreeFormSynthesizer>> {
     vec![
+        Box::new(baseline::Candidate),
         Box::new(astra_med::Candidate),
         Box::new(astra_high::Candidate),
         Box::new(opus_med::Candidate),
