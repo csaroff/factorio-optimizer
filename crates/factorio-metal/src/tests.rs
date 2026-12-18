@@ -124,13 +124,17 @@ fn adversarial_layouts() -> Vec<(&'static str, CandidateLayout)> {
     layout.push_machine(machine(EntityKind::AssemblingMachine3, 4, 4));
     cases.push(("refinery-footprint", layout));
 
-    // 16 beacons (the capacity limit) all touching one machine.
+    // 16 beacons all touching one machine, every one of them powered by one
+    // of four substations around the block (only powered beacons transmit).
     let mut layout = CandidateLayout::new(64, 64);
     layout.push_machine(machine(EntityKind::AssemblingMachine3, 20, 20));
     for x in [15u16, 18, 21, 24] {
         for y in [15u16, 18, 21, 24] {
             layout.push_beacon(beacon(x, y, BeaconBonuses::default()));
         }
+    }
+    for (x, y) in [(12u16, 12u16), (27, 12), (12, 27), (27, 27)] {
+        layout.push_substation(PackedSubstation::new(x, y));
     }
     cases.push(("beacon-max", layout));
 
@@ -172,6 +176,7 @@ fn adversarial_layouts() -> Vec<(&'static str, CandidateLayout)> {
     // Consumption bonus beyond -80%: the 20% floor has to clamp.
     for (name, beacon_count) in [("efficiency-floor-1", 1u16), ("efficiency-floor-4", 4)] {
         let mut layout = CandidateLayout::new(32, 32);
+        layout.push_substation(PackedSubstation::new(14, 14));
         layout.push_machine(machine(EntityKind::AssemblingMachine3, 10, 10));
         for i in 0..beacon_count {
             layout.push_beacon(beacon(9 + i * 3, 10, BeaconBonuses::new(0.0, 0.0, -0.8)));
@@ -406,8 +411,9 @@ fn cpu_reference_matches_hand_computed_expectations() {
     assert_eq!(single.collision_pairs, 0);
     assert_eq!(single.unpowered_count, 1, "nothing supplies power without a substation");
     assert_eq!(single.occupied_tiles, 9);
-    assert_close(single.total_power_kw, 375.0 * 1.0 + 7.5, "single machine power");
-    assert_close(single.total_weighted_speed, 1.25, "single machine speed");
+    // An unpowered machine neither crafts nor draws power.
+    assert_eq!(single.total_power_kw, 0.0, "single unpowered machine power");
+    assert_eq!(single.total_weighted_speed, 0.0, "single unpowered machine speed");
 
     let touching = score("touching-machines");
     assert_eq!(touching.collision_pairs, 0, "edge-adjacent footprints do not collide");
@@ -422,10 +428,12 @@ fn cpu_reference_matches_hand_computed_expectations() {
     assert_eq!(refinery.occupied_tiles, 25 + 9 - 1);
 
     let beacons = score("beacon-max");
+    assert_eq!(beacons.unpowered_count, 0);
     assert_eq!(beacons.total_beacon_links, 16);
     // 1.5 * (1/sqrt(16)) * 16 beacons = 6.0 effect multiplier.
     assert_close(beacons.total_weighted_speed, 1.25 * (1.0 + 6.0 * 0.6), "beacon speed");
-    assert_close(beacons.total_power_kw, 375.0 * (1.0 + 6.0 * 1.2) + 7.5, "beacon power");
+    // Full duty: the boosted machine plus 16 beacons at 480 kW each.
+    assert_close(beacons.total_power_kw, 375.0 * (1.0 + 6.0 * 1.2) + 12.5 + 16.0 * 480.0, "beacon power");
 
     let inside = score("substation-edge-inside");
     assert_eq!(inside.unpowered_count, 0, "machine touching the supply box is powered");
@@ -441,9 +449,9 @@ fn cpu_reference_matches_hand_computed_expectations() {
     assert_eq!(score("roboport-two-gap-0").roboport_violations, 1);
 
     let floor_one = score("efficiency-floor-1");
-    assert_close(floor_one.total_power_kw, 375.0 * 0.20 + 7.5, "20% power floor (1 beacon)");
+    assert_close(floor_one.total_power_kw, 375.0 * 0.20 + 12.5 + 480.0, "20% power floor (1 beacon)");
     let floor_four = score("efficiency-floor-4");
-    assert_close(floor_four.total_power_kw, 375.0 * 0.20 + 7.5, "20% power floor (4 beacons)");
+    assert_close(floor_four.total_power_kw, 375.0 * 0.20 + 12.5 + 4.0 * 480.0, "20% power floor (4 beacons)");
 
     let outside_stamp = score("entities-outside-stamp");
     assert_eq!(outside_stamp.occupied_tiles, 0, "nothing covers the stamp");
@@ -536,6 +544,105 @@ fn threadgroup_memory_stays_small_at_full_capacity() {
     assert!(bytes <= 32 * 1024, "threadgroup memory {bytes} exceeds 32 KB");
     assert!(bytes <= 8 * 1024, "threadgroup memory {bytes} should stay well under 8 KB for occupancy");
     assert!(bytes >= THREADGROUP_BYTES, "static estimate {THREADGROUP_BYTES} exceeds the real {bytes}");
+}
+
+// ---------------------------------------------------------------------------
+// Bughunt v2 narratives: power gating, full-duty power, speed floor
+// ---------------------------------------------------------------------------
+
+/// Scores one layout on both sides, demands parity, and returns the score so
+/// the narrative can check it against the canonical rule. Checking the GPU
+/// result as well as `cpu_ref` matters: the two shared every bug below.
+fn score_on_both(case: &str, layout: &CandidateLayout) -> GpuScore {
+    let evaluator = MetalEvaluator::new().expect("Metal evaluator");
+    let batch = CandidateBatch::from_layouts(std::slice::from_ref(layout)).expect("valid layout");
+    let gpu = evaluator.eval(&batch).expect("gpu")[0];
+    let cpu = evaluate_cpu(&batch)[0];
+    compare_scores(case, &gpu, &cpu);
+    gpu
+}
+
+/// The Factorio 2.1 assembling-machine-3 with no modules.
+const AM3: MachineStats = MachineStats::new(1.25, 0.0, 375.0, 12.5, 0.0);
+
+/// Canonical `factorio-eval` skips unpowered machines outright and only lets
+/// powered beacons transmit. The batch evaluator used to credit both, so a
+/// search could buy speed with an unpowered beacon and only pay the
+/// `unpowered_count` penalty.
+#[test]
+fn unpowered_machines_and_beacons_contribute_nothing() {
+    let mut layout = CandidateLayout::new(64, 64);
+    // One internal substation: its 18x18 supply box spans tiles 2..=19.
+    layout.push_substation(PackedSubstation::new(10, 10));
+    // Machine A sits at the right edge of the supply box, so it is powered.
+    layout.push_machine(PackedEntity::new(EntityKind::AssemblingMachine3, 17, 12, AM3));
+    // Machine C is far from any substation.
+    layout.push_machine(PackedEntity::new(EntityKind::AssemblingMachine3, 40, 40, AM3));
+    // Two speed beacons reach A; only the left one is inside the supply box.
+    layout.push_beacon(beacon(14, 12, BeaconBonuses::new(0.6, 0.0, 1.2)));
+    layout.push_beacon(beacon(20, 12, BeaconBonuses::new(0.6, 0.0, 1.2)));
+    // One powered and one unpowered roboport.
+    layout.push_roboport(PackedRoboport::new(4, 4));
+    layout.push_roboport(PackedRoboport::new(50, 50));
+
+    let score = score_on_both("power-gating", &layout);
+    assert_eq!(score.unpowered_count, 3, "machine C, the right beacon and the far roboport");
+    // Links stay geometric (the layout engine's `beacon_links`): both beacons
+    // reach A even though only one of them transmits.
+    assert_eq!(score.total_beacon_links, 2);
+
+    // A sees exactly one powered beacon: factor 1.5 / sqrt(1).
+    let a_speed = 1.25 * (1.0 + 1.5 * 0.6);
+    assert_close(score.total_weighted_speed, a_speed, "only A crafts, boosted by the powered beacon");
+    // Full-duty power: A at +180% consumption plus drain, one powered beacon
+    // (480 kW) and one powered roboport (50 kW). C, the unpowered beacon and
+    // the unpowered roboport draw nothing.
+    let a_power = 375.0 * (1.0 + 1.5 * 1.2) + 12.5;
+    assert_close(score.total_power_kw, a_power + 480.0 + 50.0, "powered entities only");
+}
+
+/// A 1024-beacon stamp used to look 491 MW cheaper on the GPU than under
+/// `grade_synth`, which bills every powered beacon at 480 kW even when it
+/// serves no machine.
+#[test]
+fn powered_beacons_and_roboports_are_billed_even_when_idle() {
+    let mut layout = CandidateLayout::new(32, 32);
+    layout.push_substation(PackedSubstation::new(14, 14));
+    layout.push_beacon(beacon(10, 10, BeaconBonuses::default()));
+    layout.push_beacon(beacon(18, 18, BeaconBonuses::default()));
+    layout.push_roboport(PackedRoboport::new(8, 18));
+
+    let score = score_on_both("idle-beacons", &layout);
+    assert_eq!(score.unpowered_count, 0);
+    assert_close(score.total_power_kw, 2.0 * 480.0 + 50.0, "two idle beacons and a roboport");
+    assert_eq!(score.total_weighted_speed, 0.0);
+}
+
+/// Factorio clamps the speed multiplier at -80%, like the consumption
+/// multiplier. Without the floor a machine with a large speed penalty
+/// produced negative throughput.
+#[test]
+fn speed_multiplier_is_floored_at_20_percent() {
+    let mut layout = CandidateLayout::new(32, 32);
+    layout.push_substation(PackedSubstation::new(10, 10));
+    let crippled = AM3.with_own_speed_bonus(-1.5);
+    layout.push_machine(PackedEntity::new(EntityKind::AssemblingMachine3, 12, 12, crippled));
+
+    let score = score_on_both("speed-floor", &layout);
+    assert_close(score.total_weighted_speed, 1.25 * 0.20, "speed floor");
+    assert_close(score.total_power_kw, 375.0 + 12.5, "consumption is untouched");
+}
+
+/// Hand-packed machines default to the assembling-machine-3, whose drain is
+/// 12.5 kW in the catalog and in `nauvis_stats`.
+#[test]
+fn default_machine_matches_the_catalog_assembler() {
+    let stats = crate::layout_bridge::nauvis_stats(EntityKind::AssemblingMachine3);
+    let machine = PackedEntity::default();
+    assert_eq!(
+        (machine.base_speed, machine.base_power_kw, machine.idle_drain_kw),
+        (stats.crafting_speed, stats.power_kw, stats.drain_kw)
+    );
 }
 
 /// A dense 256x256 stress layout of about 1000 entities: machines and beacons

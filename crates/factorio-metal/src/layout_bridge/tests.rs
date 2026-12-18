@@ -3,7 +3,11 @@
 //! 256x256 / 1024-machine / 1024-beacon capacity.
 
 use factorio_data::Catalog;
-use factorio_layout::{recompute_from_scratch, EntityProto, EntitySpec, Layer, Layout, ProtoTable, Role, NORTH};
+use factorio_layout::{
+    recompute_from_scratch, EntityProto, EntitySpec, IncrementalLayout, Layer, Layout, ProtoTable, Role, NORTH,
+};
+use rand::rngs::StdRng;
+use rand::{Rng, SeedableRng};
 
 use super::*;
 use crate::cpu_ref::evaluate_cpu;
@@ -193,6 +197,114 @@ fn cpu_reference_agrees_with_the_layout_engine() {
     assert!(score.total_beacon_links > 0 && report.powered_entities > 100);
 }
 
+/// Roboport zone violations as the layout engine counts them: the
+/// incremental report and the brute-force reference must agree too.
+fn engine_roboport_violations(protos: &ProtoTable, layout: &Layout) -> u32 {
+    let reference = recompute_from_scratch(protos, layout).roboport_zone_violations;
+    let mut incremental = IncrementalLayout::from_layout(protos.clone(), layout.clone()).expect("incremental");
+    let report = incremental.report().roboport_zone_violations;
+    assert_eq!(reference, report, "layout engine disagrees with itself");
+    report
+}
+
+fn roboport_layout(protos: &ProtoTable, width: i32, height: i32, ports: &[(i32, i32)]) -> Layout {
+    let mut layout = Layout::new(width, height);
+    for &(x, y) in ports {
+        place(&mut layout, protos, "roboport", x, y, &[]);
+    }
+    layout
+}
+
+/// `baseline` runs one bot network per stamp: neighbouring roboports must
+/// have touching or overlapping zones, or bots cannot cross between them.
+/// The batch evaluator compared distinct roboports at offset (0, 0), so it
+/// rejected exactly the networks a bot factory needs.
+#[test]
+fn a_connected_intra_stamp_network_is_legal() {
+    let protos = protos();
+    let bridge = LayoutBridge::nauvis(&protos).expect("bridge");
+    // A 2x2 grid of roboports 50 tiles apart: their 50x50 zones tile the
+    // middle of a 144x144 stamp, and the outer zones keep a 27-tile gap to
+    // the neighbouring copies.
+    let layout = roboport_layout(&protos, 144, 144, &[(40, 40), (90, 40), (40, 90), (90, 90)]);
+    assert_eq!(engine_roboport_violations(&protos, &layout), 0);
+    let score = cpu(&bridge.convert(&layout).expect("convert").candidate);
+    assert_eq!(score.roboport_violations, 0, "overlapping zones inside one stamp are one network");
+}
+
+/// Zones that come too close across the stamp border break the tiling, in
+/// every direction. The batch evaluator only shifted the lower-index zone by
+/// (+W, 0), (0, +H) and (+W, +H), so it missed the anti-diagonal.
+#[test]
+fn zones_too_close_across_any_stamp_border_are_violations() {
+    let protos = protos();
+    let bridge = LayoutBridge::nauvis(&protos).expect("bridge");
+    // Bottom-left and top-right corners: the bottom-left zone shifted by
+    // (+W, -H) overlaps the top-right one.
+    let layout = roboport_layout(&protos, 144, 144, &[(0, 118), (118, 0)]);
+    let expected = engine_roboport_violations(&protos, &layout);
+    assert!(expected > 0, "the layout engine rejects the anti-diagonal");
+    let score = cpu(&bridge.convert(&layout).expect("convert").candidate);
+    assert_eq!(score.roboport_violations, expected, "anti-diagonal tiling neighbour");
+
+    // Left and right edges: only the horizontal neighbour copies collide.
+    let layout = roboport_layout(&protos, 144, 144, &[(0, 70), (118, 70)]);
+    let expected = engine_roboport_violations(&protos, &layout);
+    assert!(expected > 0);
+    assert_eq!(cpu(&bridge.convert(&layout).expect("convert").candidate).roboport_violations, expected);
+}
+
+/// Random roboport fields, scored by the batch rules and by the layout
+/// engine: the counts must be identical, not just agree on zero.
+#[test]
+fn roboport_violations_match_the_layout_engine_on_random_fields() {
+    let protos = protos();
+    let bridge = LayoutBridge::nauvis(&protos).expect("bridge");
+    let mut rng = StdRng::seed_from_u64(0x0B07_5EED);
+    let mut nonzero = 0;
+    for _ in 0..300 {
+        let layout = random_roboport_field(&protos, &mut rng);
+        let expected = engine_roboport_violations(&protos, &layout);
+        let score = cpu(&bridge.convert(&layout).expect("convert").candidate);
+        assert_eq!(score.roboport_violations, expected, "{}x{} {:?}", layout.width, layout.height, roboports_of(&protos, &layout));
+        nonzero += (expected > 0) as u32;
+    }
+    assert!(nonzero > 50 && nonzero < 290, "corpus should mix legal and illegal fields, got {nonzero}");
+}
+
+fn random_roboport_field(protos: &ProtoTable, rng: &mut StdRng) -> Layout {
+    let width = rng.gen_range(48..=256);
+    let height = rng.gen_range(48..=256);
+    let count = rng.gen_range(1..=10);
+    let ports: Vec<(i32, i32)> =
+        (0..count).map(|_| (rng.gen_range(0..=width - 4), rng.gen_range(0..=height - 4))).collect();
+    roboport_layout(protos, width, height, &ports)
+}
+
+fn roboports_of(protos: &ProtoTable, layout: &Layout) -> Vec<(i32, i32)> {
+    layout.ids().filter(|&id| protos.get(layout.proto(id)).name == "roboport").map(|id| layout.pos(id)).collect()
+}
+
+/// Canonical `factorio-eval` runs labs at `researching_speed * (1 +
+/// laboratory-speed)`, 3.5 for the contract's research level. The bridge
+/// used the bare 1.0, understating lab throughput 3.5x against assemblers.
+#[test]
+fn labs_run_at_the_researched_speed() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/catalog.json");
+    let catalog = Catalog::load(path).expect("data/catalog.json");
+    let protos = protos();
+    let bonus = catalog.research_bonus("laboratory-speed").expect("contract research level");
+    let expected = (1.0 + bonus) as f32;
+    assert_eq!(expected, 3.5);
+
+    let mut layout = Layout::new(16, 16);
+    place(&mut layout, &protos, "lab", 2, 2, &[]);
+    for bridge in [LayoutBridge::nauvis(&protos), LayoutBridge::from_catalog(&protos, &catalog)] {
+        let lab = bridge.expect("bridge").convert(&layout).expect("convert").candidate.machines[0];
+        assert_eq!(lab.base_speed, expected);
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod gpu {
     use std::time::{Duration, Instant};
@@ -274,6 +386,32 @@ mod gpu {
         assert_eq!(cpu[0].collision_pairs, 22, "stacked refinery cluster");
         assert!(cpu[0].total_beacon_links >= 2000 && cpu[1].total_beacon_links > 0);
         println!("bridged parity: stress {:?}\n                realistic {:?}\n  worst float relative error {worst:e}", cpu[0], cpu[1]);
+    }
+
+    /// The roboport rules on the GPU: the connected network, the border
+    /// cases and the random fields all score like the layout engine.
+    #[test]
+    fn metal_roboport_violations_match_the_layout_engine() {
+        let protos = protos();
+        let bridge = LayoutBridge::nauvis(&protos).expect("bridge");
+        let mut layouts = vec![
+            roboport_layout(&protos, 144, 144, &[(40, 40), (90, 40), (40, 90), (90, 90)]),
+            roboport_layout(&protos, 144, 144, &[(0, 118), (118, 0)]),
+            roboport_layout(&protos, 144, 144, &[(0, 70), (118, 70)]),
+        ];
+        let mut rng = StdRng::seed_from_u64(0x0B07_6E0);
+        layouts.extend((0..253).map(|_| random_roboport_field(&protos, &mut rng)));
+        let batch = bridge.batch(&layouts).expect("batch");
+        let gpu = MetalEvaluator::new().expect("Metal evaluator").eval(&batch).expect("gpu");
+        let cpu = evaluate_cpu(&batch);
+        let mut total = 0;
+        for (i, layout) in layouts.iter().enumerate() {
+            assert_parity(&format!("roboports[{i}]"), &gpu[i], &cpu[i]);
+            assert_eq!(gpu[i].roboport_violations, engine_roboport_violations(&protos, layout), "roboports[{i}]");
+            total += gpu[i].roboport_violations;
+        }
+        assert_eq!(gpu[0].roboport_violations, 0, "connected network");
+        println!("roboport parity: {} fields, {total} violations, GPU == CPU == IncrementalLayout", layouts.len());
     }
 
     /// Bake-off-shaped throughput: many 144x144 stamp variants converted from

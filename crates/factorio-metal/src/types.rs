@@ -67,13 +67,18 @@ pub const BAND_WORDS: usize = BAND_ROWS as usize * BITSET_ROW_WORDS;
 /// SIMD groups per threadgroup (Apple GPUs run 32-wide SIMD groups).
 pub const SIMD_GROUPS: usize = THREADS_PER_CANDIDATE / 32;
 
+/// 32-bit words of the per-candidate "powered" bitset (one bit per entity
+/// index), which gates machine output and beacon transmission.
+pub const POWERED_WORDS: usize = MAX_ENTITIES.div_ceil(32);
+
 /// Static threadgroup memory of `eval_batch`, mirrored from the
 /// `threadgroup` declarations in the shader (bin table, lane bins, band
-/// bitset, SIMD-group partials). The pipeline reports the real number; the
-/// tests check both against the 32 KB Apple limit.
+/// bitset, powered bitset, SIMD-group partials). The pipeline reports the real
+/// number; the tests check both against the 32 KB Apple limit.
 pub const THREADGROUP_BYTES: usize = BIN_COUNT * 4
     + THREADS_PER_CANDIDATE * 2
     + BAND_WORDS * 4
+    + POWERED_WORDS * 4
     + SIMD_GROUPS * 5 * 4
     + SIMD_GROUPS * 2 * 4;
 const _: () = assert!(THREADGROUP_BYTES <= 8 * 1024);
@@ -99,6 +104,14 @@ pub const BEACON_EFFECTIVITY: f32 = 1.5;
 /// Floor of the power consumption multiplier (a machine can never draw less
 /// than 20% of its base power).
 pub const MIN_POWER_FACTOR: f32 = 0.20;
+/// Floor of the crafting speed multiplier (Factorio clamps speed at -80%).
+pub const MIN_SPEED_FACTOR: f32 = 0.20;
+/// Draw of one powered beacon, kW (`factorio_eval::beacon::BEACON_ENERGY_WATTS`).
+pub const BEACON_POWER_KW: f32 = 480.0;
+/// Base draw of one powered roboport, kW
+/// (`factorio_eval::logistics::ROBOPORT_BASE_POWER_W`); robot charging is not
+/// modelled by the batch evaluator.
+pub const ROBOPORT_POWER_KW: f32 = 50.0;
 
 // The margins above are the documented box sizes reduced to a growth radius;
 // these assertions keep the two descriptions honest.
@@ -289,7 +302,7 @@ impl Default for PackedEntity {
             base_speed: 1.25,
             base_prod: 0.0,
             base_power_kw: 375.0,
-            idle_drain_kw: 7.5,
+            idle_drain_kw: 12.5,
             consumption_bonus: 0.0,
             own_speed_bonus: 0.0,
             pad1: [0; 2],
@@ -498,17 +511,25 @@ pub struct GpuScore {
     pub collision_pairs: u32,
     /// Power-consuming entities not covered by an internal substation.
     pub unpowered_count: u32,
-    /// Roboport pairs (2x2 tiling aware) whose logistic zones are too close.
+    /// Tiling shifts at which two logistic zones come too close, counted like
+    /// `factorio_layout::Report::roboport_zone_violations`: every roboport
+    /// pair against the 8 neighbouring stamp copies, each roboport against 4
+    /// of its own copies. Zones of one stamp may overlap (one bot network).
     pub roboport_violations: u32,
-    /// Sum over machines of the number of affecting beacons.
+    /// Sum over machines of the number of beacons whose supply box reaches
+    /// them, powered or not (the layout engine's `beacon_links`).
     pub total_beacon_links: u32,
     /// Tiles of the stamp covered by at least one entity.
     pub occupied_tiles: u32,
     /// `width * height`.
     pub area_tiles: u32,
-    /// Sum of effective machine power draw in kW.
+    /// Full-duty power upper bound in kW: every powered machine at 100%
+    /// activity (consumption-scaled active power plus drain), every powered
+    /// beacon at 480 kW and every powered roboport at its 50 kW base draw.
+    /// Unpowered entities draw nothing; robot charging is not included.
     pub total_power_kw: f32,
-    /// Sum of `speed * (1 + productivity)` per machine.
+    /// Sum of `speed * (1 + productivity)` over powered machines, counting
+    /// only powered beacons.
     pub total_weighted_speed: f32,
 }
 

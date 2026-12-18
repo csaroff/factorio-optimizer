@@ -41,6 +41,7 @@
 
 pub mod cpu_ref;
 pub mod layout_bridge;
+pub mod proposal_bridge;
 pub mod proposals;
 pub mod shader;
 pub mod types;
@@ -58,6 +59,7 @@ pub use metal::MetalEvaluator;
 #[cfg(target_os = "macos")]
 pub use metal_proposals::MetalProposalEvaluator;
 
+pub use proposal_bridge::{compiled_base_from_layout, ProposalBridge};
 pub use proposals::{
     cpu_eval_proposal, cpu_eval_proposals, BaseBeaconSpec, BaseBuilder, BaseHeader, BaseMachine,
     BaseMachineSpec, BaseRecipe, BeaconLookup, CompiledGpuBase, Proposal, ProposalScore,

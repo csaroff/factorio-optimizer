@@ -41,7 +41,8 @@ use crate::{Error, Result};
 /// Base (module-free) stats of one machine kind.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct KindStats {
-    /// `crafting_speed`, or `researching_speed` for labs.
+    /// `crafting_speed`; for labs `researching_speed * (1 + laboratory-speed
+    /// research bonus)`, as canonical `factorio-eval` runs them.
     pub crafting_speed: f32,
     /// Active power draw at 100% consumption, kW.
     pub power_kw: f32,
@@ -59,15 +60,21 @@ pub const NAUVIS_MACHINES: [(&str, EntityKind); 6] = [
     ("centrifuge", EntityKind::Centrifuge),
 ];
 
+/// Lab speed multiplier of the contract's research level: `1 +
+/// laboratory-speed` (research-speed 1..6, `+250%`), the default canonical
+/// `factorio-eval` uses when the catalog carries no research bonus.
+pub const NAUVIS_LAB_SPEED: f32 = 1.0 + factorio_eval::beacon::LAB_SPEED_RESEARCH_BONUS_L6 as f32;
+
 /// Factorio 2.1 Nauvis stats (`data/catalog.json`; the centrifuge is not in
-/// the catalog and uses the game's 350 kW with a 1/30 drain, 11.67 kW).
+/// the catalog and uses the game's 350 kW with a 1/30 drain, 11.67 kW). Labs
+/// include the contract's `laboratory-speed` research ([`NAUVIS_LAB_SPEED`]).
 pub const fn nauvis_stats(kind: EntityKind) -> KindStats {
     match kind {
         EntityKind::AssemblingMachine3 => KindStats { crafting_speed: 1.25, power_kw: 375.0, drain_kw: 12.5 },
         EntityKind::ElectricFurnace => KindStats { crafting_speed: 2.0, power_kw: 180.0, drain_kw: 6.0 },
         EntityKind::ChemicalPlant => KindStats { crafting_speed: 1.0, power_kw: 210.0, drain_kw: 7.0 },
         EntityKind::OilRefinery => KindStats { crafting_speed: 1.0, power_kw: 420.0, drain_kw: 14.0 },
-        EntityKind::Lab => KindStats { crafting_speed: 1.0, power_kw: 60.0, drain_kw: 0.0 },
+        EntityKind::Lab => KindStats { crafting_speed: NAUVIS_LAB_SPEED, power_kw: 60.0, drain_kw: 0.0 },
         EntityKind::Centrifuge => KindStats { crafting_speed: 1.0, power_kw: 350.0, drain_kw: 11.666_667 },
     }
 }
@@ -115,14 +122,22 @@ impl LayoutBridge {
     }
 
     /// Bridge whose machine stats come from a loaded catalog; kinds missing
-    /// from the catalog (the centrifuge) keep their Nauvis defaults.
+    /// from the catalog (the centrifuge) keep their Nauvis defaults. Labs get
+    /// the catalog's `laboratory-speed` research bonus, falling back to the
+    /// contract level like canonical `factorio-eval`.
     pub fn from_catalog(protos: &ProtoTable, catalog: &Catalog) -> Result<Self> {
+        let lab_bonus = catalog
+            .research_bonus("laboratory-speed")
+            .unwrap_or(factorio_eval::beacon::LAB_SPEED_RESEARCH_BONUS_L6);
         let stats = NAUVIS_MACHINES.map(|(name, kind)| {
             let fallback = nauvis_stats(kind);
             let Some(spec) = catalog.entity(name) else { return fallback };
-            let speed = spec
-                .crafting_speed
-                .or_else(|| spec.extra.get("researching_speed").and_then(|v| v.as_f64()));
+            let speed = if kind == EntityKind::Lab {
+                let base = spec.extra.get("researching_speed").and_then(|v| v.as_f64()).unwrap_or(1.0);
+                Some(base * (1.0 + lab_bonus))
+            } else {
+                spec.crafting_speed
+            };
             KindStats {
                 crafting_speed: speed.map_or(fallback.crafting_speed, |v| v as f32),
                 power_kw: spec.energy_usage_kw.map_or(fallback.power_kw, |v| v as f32),
@@ -138,6 +153,13 @@ impl LayoutBridge {
         let slot = NAUVIS_MACHINES.iter().position(|&(_, k)| k == kind).expect("every kind is mapped");
         self.stats[slot] = stats;
         self
+    }
+
+    /// Base (module-free) stats of one machine kind, as resolved from the
+    /// prototype table's catalog (or the Nauvis defaults when absent).
+    pub(crate) fn kind_stats(&self, kind: EntityKind) -> KindStats {
+        let slot = NAUVIS_MACHINES.iter().position(|&(_, k)| k == kind).expect("every kind is mapped");
+        self.stats[slot]
     }
 
     fn with_stats(protos: &ProtoTable, stats: [KindStats; NAUVIS_MACHINES.len()]) -> Result<Self> {

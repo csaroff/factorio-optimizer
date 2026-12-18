@@ -18,9 +18,13 @@
 //   bitset; the row-major bins make each band's entities a contiguous range of
 //   the sorted index.
 //
-// Threadgroup memory: bin table + band bitset + sort/reduction scratch, about
-// 3.6 KB regardless of the capacities, leaving room for several resident
-// threadgroups per GPU core.
+// * Each entity's internal-power status lands in a threadgroup bitset (one
+//   bit per entity index, 280 bytes), so the beacon pass can gate machines and
+//   beacons on it the way canonical factorio-eval does.
+//
+// Threadgroup memory: bin table + band bitset + powered bitset + sort/
+// reduction scratch, about 3.9 KB regardless of the capacities, leaving room
+// for several resident threadgroups per GPU core.
 //
 // The FOPT_* macros below are supplied by the prelude that src/shader.rs
 // generates from the Rust constants in src/types.rs, so the two sides can never
@@ -186,6 +190,10 @@ inline uint2 load_entry(uint i,
     return pack_entry(p.x, p.y, i, int2(FOPT_ROBOPORT_SIZE));
 }
 
+inline bool is_powered(threadgroup atomic_uint *powered, uint index) {
+    return (atomic_load_explicit(&powered[index >> 5], memory_order_relaxed) >> (index & 31u)) & 1u;
+}
+
 inline uint entry_bin(uint2 e) {
     return bin_coord(e.x >> 16) * FOPT_BINS_PER_AXIS + bin_coord(e.x & 0xFFFFu);
 }
@@ -234,12 +242,16 @@ kernel void eval_batch(
     threadgroup atomic_uint tg_bin_end[FOPT_BIN_COUNT];
     threadgroup ushort tg_lane_bin[FOPT_TG_SIZE];
     threadgroup atomic_uint tg_bits[FOPT_BAND_WORDS];
+    threadgroup atomic_uint tg_powered[FOPT_POWERED_WORDS];
     threadgroup uint tg_red_u[FOPT_SIMD_GROUPS][5];
     threadgroup float tg_red_f[FOPT_SIMD_GROUPS][2];
 
     // ---- Spatial index: stable counting sort of entities into bins --------
     for (uint b = tid; b < FOPT_BIN_COUNT; b += FOPT_TG_SIZE) {
         atomic_store_explicit(&tg_bin_end[b], 0u, memory_order_relaxed);
+    }
+    for (uint w = tid; w < FOPT_POWERED_WORDS; w += FOPT_TG_SIZE) {
+        atomic_store_explicit(&tg_powered[w], 0u, memory_order_relaxed);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     for (uint i = tid; i < n_total; i += FOPT_TG_SIZE) {
@@ -339,12 +351,25 @@ kernel void eval_batch(
         }
         if (!powered) {
             unpowered += 1;
+        } else {
+            atomic_fetch_or_explicit(&tg_powered[my_index >> 5], 1u << (my_index & 31u),
+                                     memory_order_relaxed);
+            // Full-duty draw of the non-machine consumers (machines are
+            // billed in the beacon pass, which knows their multipliers).
+            if (my_index >= b_start && my_index < s_start) {
+                power_kw += FOPT_BEACON_POWER_KW;
+            } else if (my_index >= r_start) {
+                power_kw += FOPT_ROBOPORT_POWER_KW;
+            }
         }
     }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
 
     // ---- Beacon influence and machine speed / productivity / power --------
     // Machines are walked in index order; each probes the beacon sub-range of
-    // its 3x3 bin neighbourhood.
+    // its 3x3 bin neighbourhood. Every reaching beacon is a link; only powered
+    // beacons transmit (and count towards 1/sqrt(n)), and only powered
+    // machines craft or draw power.
     for (uint m = tid; m < mcount; m += FOPT_TG_SIZE) {
         const PackedEntity e = entities[header.machine_offset + m];
         const Rect mr = rect_from(e.x, e.y, machine_footprint(e.kind));
@@ -374,6 +399,10 @@ kernel void eval_batch(
                         break;
                     }
                     if (rects_overlap(rect_grown(entry_rect(other), FOPT_BEACON_SUPPLY_MARGIN), mr)) {
+                        beacon_links += 1;
+                        if (!is_powered(tg_powered, other_index)) {
+                            continue;
+                        }
                         const PackedBeacon beacon = beacons[header.beacon_offset + (other_index - b_start)];
                         n += 1;
                         speed_sum += beacon.speed_bonus;
@@ -383,19 +412,22 @@ kernel void eval_batch(
                 }
             }
         }
+        if (!is_powered(tg_powered, m)) {
+            continue;
+        }
         float factor = 0.0f;
         if (n > 0) {
             factor = FOPT_BEACON_EFFECTIVITY * (1.0f / precise::sqrt(float(n)));
         }
-        float speed_mult = 1.0f + e.own_speed_bonus + factor * speed_sum;
+        // Factorio clamps both multipliers at -80%.
+        float speed_mult = max(FOPT_MIN_SPEED_FACTOR, 1.0f + e.own_speed_bonus + factor * speed_sum);
         float prod_bonus = factor * prod_sum;
-        // Exact Factorio power model: 20% floor on the consumption multiplier
-        // plus the always-on idle drain.
+        // Full-duty power: consumption multiplier (20% floor) plus the
+        // always-on idle drain.
         float consumption_mult = max(FOPT_MIN_POWER_FACTOR,
                                      1.0f + e.consumption_bonus + factor * consumption_sum);
         power_kw += e.base_power_kw * consumption_mult + e.idle_drain_kw;
         weighted_speed += e.base_speed * speed_mult * (1.0f + e.base_prod + prod_bonus);
-        beacon_links += n;
     }
 
     // ---- Occupied tiles: exact union of clipped footprints, one band at a
@@ -451,40 +483,44 @@ kernel void eval_batch(
     }
 
     // ---- Roboport logistic-zone separation across the 2x2 tiling ----------
-    // Pair (i, j) is checked once: for i < j the zone of i is shifted by each of
-    // the four tiling offsets and compared with j; a lone roboport only has to
-    // clear its own three neighbouring copies. A pair is violating when the
-    // zones are closer than FOPT_MIN_LOGISTIC_GAP_TILES empty tiles apart.
-    const uint roboport_pairs = rcount * (rcount + 1) / 2;
-    for (uint p = tid; p < roboport_pairs; p += FOPT_TG_SIZE) {
-        uint i = 0;
-        uint rem = p;
-        while (rem >= rcount - i) {
-            rem -= rcount - i;
-            i += 1;
+    // Counted exactly like factorio_layout::report::zone_pair_violations
+    // summed over every ordered roboport pair: a distinct pair (i < j) is
+    // checked at all 8 neighbouring-copy shifts (+-W, 0), (0, +-H), (+-W, +-H),
+    // a roboport against its own copies at the 4 shifts (W, 0), (0, H),
+    // (W, H), (-W, H) (the other 4 mirror them). The base copy (0, 0) is never
+    // checked: zones of one stamp may overlap, that is one bot network. Each
+    // shift whose zones are closer than FOPT_MIN_LOGISTIC_GAP_TILES empty
+    // tiles counts once.
+    //
+    // Rectangles overlap iff they overlap on both axes, so the 8 rectangle
+    // tests factor into 3 x-interval tests (shift -W, 0, +W) and 3 y-interval
+    // tests; cpu_ref.rs keeps the plain 8-rectangle form as the specification.
+    // Pairs are enumerated row-major over rcount x rcount (O(1) decode) and
+    // the lower triangle is skipped.
+    const uint roboport_cells = rcount * rcount;
+    for (uint p = tid; p < roboport_cells; p += FOPT_TG_SIZE) {
+        const uint i = p / rcount;
+        const uint j = p - i * rcount;
+        if (j < i) {
+            continue;
         }
-        uint j = i + rem;
         PackedRoboport ri = roboports[header.roboport_offset + i];
         PackedRoboport rj = roboports[header.roboport_offset + j];
-        Rect zone_i = rect_grown(rect_from(ri.x, ri.y, int2(FOPT_ROBOPORT_SIZE)),
-                                 FOPT_ROBOPORT_LOGISTIC_MARGIN);
-        Rect zone_j = rect_grown(rect_from(rj.x, rj.y, int2(FOPT_ROBOPORT_SIZE)),
-                                 FOPT_ROBOPORT_LOGISTIC_MARGIN);
-        bool violated = false;
-        uint offset_count = (i == j) ? 3u : 4u;
-        for (uint o = 0; o < offset_count && !violated; ++o) {
-            // Offsets in order: (0,0), (W,0), (0,H), (W,H); a roboport compared
-            // with itself starts at (W,0).
-            uint oi = (i == j) ? o + 1 : o;
-            int dx = (oi == 1 || oi == 3) ? width : 0;
-            int dy = (oi >= 2) ? height : 0;
-            Rect shifted = { zone_i.x0 + dx, zone_i.y0 + dy, zone_i.x1 + dx, zone_i.y1 + dy };
-            if (rects_overlap(rect_grown(shifted, FOPT_MIN_LOGISTIC_GAP_TILES), zone_j)) {
-                violated = true;
-            }
-        }
-        if (violated) {
-            roboport_violations += 1;
+        // Zone i grown by the gap and zone j overlap on x at shift d iff
+        // |xi + d - xj| < 2 * margin + size + gap (likewise on y).
+        const int span = 2 * FOPT_ROBOPORT_LOGISTIC_MARGIN + FOPT_ROBOPORT_SIZE + FOPT_MIN_LOGISTIC_GAP_TILES;
+        const int ddx = int(ri.x) - int(rj.x);
+        const int ddy = int(ri.y) - int(rj.y);
+        const uint x_minus = uint(abs(ddx - width) < span);
+        const uint x_zero = uint(abs(ddx) < span);
+        const uint x_plus = uint(abs(ddx + width) < span);
+        const uint y_minus = uint(abs(ddy - height) < span);
+        const uint y_zero = uint(abs(ddy) < span);
+        const uint y_plus = uint(abs(ddy + height) < span);
+        if (i == j) {
+            roboport_violations += x_plus * y_zero + x_zero * y_plus + (x_plus + x_minus) * y_plus;
+        } else {
+            roboport_violations += (x_minus + x_zero + x_plus) * (y_minus + y_zero + y_plus) - x_zero * y_zero;
         }
     }
 
