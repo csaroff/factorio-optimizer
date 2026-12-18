@@ -361,21 +361,82 @@ pub fn power_breakdown(inputs: &PowerInputs) -> PowerBreakdown {
 // UPS proxy
 // ---------------------------------------------------------------------------
 
-/// Placeholder weights (milliseconds of UPS per tick per feature unit) for
-/// the empirical UPS model. These are order-of-magnitude seeds for Factorio
-/// calibration, not measurements; pass calibrated weights to
-/// `ups_proxy` (or `AnalyticalInput::ups_weights`) when available.
+/// Empirical UPS weights (milliseconds per tick per feature unit), fitted on real
+/// headless Factorio 2.1.25 (build 88022, macOS arm64, M-series, 10 cores).
+///
+/// Method (`harness/runtime/ups_calib/`, summary in `harness/runtime/ups_calibration.json`):
+/// * One isolated workload per save on the same 256x256 lab-tile map with an
+///   identical substation grid and EII; `ref` is that map with no workload.
+/// * Each save is warmed up for 1800 ticks, every script handler is removed,
+///   and it is timed with `factorio --benchmark` (3000 ticks, zero Lua).
+/// * Every case is paired with a fresh `ref` run, 3 interleaved rounds;
+///   incremental ms/tick = mean(case - ref). `ref` itself is 0.122 +- 0.002 ms.
+/// * 26 cases, 500-12000 units each, so every signal is 3-50x the noise floor:
+///   active/idle assemblers, swinging/idle/blocked bulk arms, beacons (alone and
+///   around machines), express belt loops, flowing/static/underground pipe runs,
+///   infinity pipes, passive chests, idle roboports, long- and short-hop robot traffic.
+/// * Nonnegative least squares, weighted by 1/sd: R^2 = 0.991, RMSE 0.003 ms.
+///
+/// Live check (2x2, 4 stamps, includes the harness train/infinity pipes):
+/// baseline measured 0.0865 ms/tick, case 12 measured 0.042 ms/tick.
+///
+/// Features:
+/// * `active_machines` / `idle_machines`: utilization-weighted machine and lab counts.
+/// * `inserters`: every placed arm (idle and blocked arms still sleep cheaply).
+/// * `active_inserters`: busy arm-equivalents needed to move the solved item flow;
+///   see [`active_inserter_equivalents`]. It depends only on flow and placed arms.
+/// * `beacons`: distinct placed beacons.
+/// * `belt_tiles`: belt, underground and splitter tiles.
+/// * `fluid_entities`: pipes, pipes-to-ground, pumps and tanks.
+/// * `fluid_endpoints`: connected fluidboxes of machines and pumps. A fluid segment
+///   costs ~9.6e-6 ms regardless of length and joins ~2 endpoints, so each endpoint
+///   carries half a segment. Counting endpoints instead of segments keeps the
+///   proxy monotone: merging two segments with an extra pipe never lowers it.
+/// * `active_robots`: robots airborne on average.
+/// * `requester_chests`: requester and buffer chests (request scanning).
+/// * `roboports`, `logistic_chests` (provider/storage; measured ~0), `trains`.
+///
+/// `trains` is the only uncalibrated weight (no stamp-internal locomotive
+/// fixture yet); it is set to one active machine.
 pub const DEFAULT_UPS_WEIGHTS_MS: &[(&str, f64)] = &[
-    ("active_machines", 0.0008),
-    ("idle_machines", 0.00002),
-    ("active_inserters", 0.0004),
-    ("active_robots", 0.0015),
-    ("robot_trips_per_s", 0.00001),
-    ("belt_tiles", 0.00001),
-    ("fluid_boxes", 0.0003),
-    ("active_trains", 0.05),
-    ("logistic_chests", 0.0002),
+    ("active_machines", 4.38e-5),
+    ("idle_machines", 1.44e-6),
+    ("inserters", 8.6e-7),
+    ("active_inserters", 3.30e-5),
+    ("beacons", 1.08e-6),
+    ("belt_tiles", 8.2e-6),
+    ("fluid_entities", 1.6e-7),
+    ("fluid_endpoints", 4.8e-6),
+    ("active_robots", 1.01e-5),
+    ("requester_chests", 7.9e-5),
+    ("roboports", 3.6e-6),
+    ("logistic_chests", 0.0),
+    ("trains", 4.38e-5),
 ];
+
+/// Busy arm-equivalents for `items_per_s` of arm-handled item flow.
+///
+/// `arm_capacities` holds each placed arm's items/s at full rotation. Without a
+/// routed assignment of flows to arms, the flow is loaded onto the slowest arms
+/// first. That is an upper bound on busy arms, and it makes the result
+/// nondecreasing under adding any arm: a slower arm takes over flow at a lower
+/// rate (more busy equivalents), a faster one is only used after every slower
+/// arm is saturated. Flow beyond total capacity saturates at the arm count.
+pub fn active_inserter_equivalents(items_per_s: f64, arm_capacities: &[f64]) -> f64 {
+    let mut caps: Vec<f64> = arm_capacities.iter().copied().filter(|c| *c > 0.0).collect();
+    caps.sort_by(|a, b| a.total_cmp(b));
+    let mut left = items_per_s.max(0.0);
+    let mut busy = 0.0;
+    for cap in caps {
+        if left <= 0.0 {
+            break;
+        }
+        let take = left.min(cap);
+        busy += take / cap;
+        left -= take;
+    }
+    busy
+}
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct UpsReport {
@@ -549,11 +610,37 @@ mod tests {
             ("active_robots".to_string(), 100.0),
         ];
         let report = ups_proxy(features, None);
-        let expected = 0.0008 * 1000.0 + 0.0015 * 100.0;
+        let expected = 4.38e-5 * 1000.0 + 1.01e-5 * 100.0;
         close(report.incremental_ms, expected);
         // Custom calibrated weights override the defaults.
         let weights = vec![("active_machines".to_string(), 0.002)];
         let report = ups_proxy(vec![("active_machines".to_string(), 100.0)], Some(&weights));
         close(report.incremental_ms, 0.2);
+    }
+
+    #[test]
+    fn default_ups_weights_are_nonnegative() {
+        assert!(DEFAULT_UPS_WEIGHTS_MS.iter().all(|(_, w)| *w >= 0.0 && w.is_finite()));
+    }
+
+    #[test]
+    fn active_inserters_fill_slowest_arms_and_never_drop_when_arms_are_added() {
+        let bulk = inserter_items_per_s(InserterKind::Bulk, bulk_inserter_stack(), 0.0);
+        let regular = inserter_items_per_s(InserterKind::Standard, standard_inserter_stack(), 0.0);
+        // Homogeneous arms: flow / capacity.
+        close(active_inserter_equivalents(57.6, &[bulk; 10]), 2.0);
+        // Saturation: never more busy arms than placed arms.
+        close(active_inserter_equivalents(1e6, &[bulk; 3]), 3.0);
+        // Mixed arms: the slow arm carries flow first.
+        close(active_inserter_equivalents(regular + bulk, &[bulk, regular, bulk]), 2.0);
+        // Adding any arm, fast or slow, never lowers the estimate.
+        let mut arms = vec![bulk; 4];
+        let mut last = active_inserter_equivalents(40.0, &arms);
+        for extra in [bulk, regular, bulk, regular, regular] {
+            arms.push(extra);
+            let now = active_inserter_equivalents(40.0, &arms);
+            assert!(now >= last - 1e-12, "{now} < {last}");
+            last = now;
+        }
     }
 }

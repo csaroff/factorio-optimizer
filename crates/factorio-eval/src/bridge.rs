@@ -7,7 +7,7 @@
 //! validation (`IncrementalLayout` + `analyze_fluids`) plus analytical physics
 //! (`evaluate_analytical`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use factorio_data::{
     Blueprint, BlueprintBuilder, BlueprintEntity, Catalog, EntityFilter, InsertPlan,
@@ -806,9 +806,13 @@ pub fn evaluate_layout(
     let mut belt_tiles = 0.0;
     let mut train_count = 0.0;
     let mut logistic_chest_count = 0.0;
+    let mut requester_chest_count = 0.0;
+    let mut fluid_entity_count = 0.0;
+    let mut arm_capacities_ips: Vec<f64> = Vec::new();
 
     // Track recipe centroids to estimate realistic robot travel distance if not overridden.
-    let mut recipe_pos_sum: HashMap<RecipeId, (f64, f64, usize)> = HashMap::new();
+    // Ordered so the flight-distance estimate below is deterministic.
+    let mut recipe_pos_sum: BTreeMap<RecipeId, (f64, f64, usize)> = BTreeMap::new();
 
     for id in layout.ids() {
         let pid = layout.proto(id);
@@ -885,16 +889,17 @@ pub fn evaluate_layout(
                         .and_then(|e| e.drain_kw)
                         .unwrap_or(0.5);
                     inserter_drain_w += d_kw * 1000.0;
+                    arm_capacities_ips.push(arm_capacity_ips(n));
                 } else if n.contains("belt") || n.contains("splitter") {
                     belt_tiles += (p.width as f64) * (p.height as f64);
                 } else if n == "locomotive" {
                     train_count += 1.0;
-                } else if n.contains("provider-chest")
-                    || n.contains("requester-chest")
-                    || n.contains("buffer-chest")
-                    || n.contains("storage-chest")
-                {
+                } else if n.contains("requester-chest") || n.contains("buffer-chest") {
+                    requester_chest_count += 1.0;
+                } else if n.contains("provider-chest") || n.contains("storage-chest") {
                     logistic_chest_count += 1.0;
+                } else if matches!(n, "pipe" | "pipe-to-ground" | "pump" | "storage-tank") {
+                    fluid_entity_count += 1.0;
                 }
             }
         }
@@ -984,7 +989,7 @@ pub fn evaluate_layout(
     if recipe_pos_sum.len() >= 2 {
         let mut dist_sum = 0.0;
         let mut pairs = 0usize;
-        let mut item_producer: HashMap<&str, (f64, f64)> = HashMap::new();
+        let mut item_producer: BTreeMap<&str, (f64, f64)> = BTreeMap::new();
         for (&rid, &(sx, sy, n)) in &recipe_pos_sum {
             if let Some(rdef) = recipes.get(rid) {
                 let c = (sx / n as f64, sy / n as f64);
@@ -1058,8 +1063,12 @@ pub fn evaluate_layout(
             inserter_drain_watts: inserter_drain_w,
             belt_tiles,
             inserter_count,
+            arm_capacities_ips,
             train_count,
             logistic_chest_count,
+            requester_chest_count,
+            fluid_entity_count,
+            fluid_endpoint_count: Some(fluid_endpoint_count(layout, protos, &fluids)),
         },
         ups_weights: None,
         footprint_tiles: (layout.width as f64) * (layout.height as f64),
@@ -1086,6 +1095,33 @@ pub fn evaluate_layout(
         fluids,
         analytical,
     })
+}
+
+/// Full-rotation items/s of one arm at the contract's research levels.
+fn arm_capacity_ips(name: &str) -> f64 {
+    use crate::logistics::{bulk_inserter_stack, inserter_items_per_s, standard_inserter_stack, InserterKind};
+    match name {
+        "bulk-inserter" | "stack-inserter" => inserter_items_per_s(InserterKind::Bulk, bulk_inserter_stack(), 0.0),
+        "fast-inserter" => inserter_items_per_s(InserterKind::Fast, standard_inserter_stack(), 0.0),
+        "long-handed-inserter" => inserter_items_per_s(InserterKind::LongHanded, standard_inserter_stack(), 0.0),
+        _ => inserter_items_per_s(InserterKind::Standard, standard_inserter_stack(), 0.0),
+    }
+}
+
+/// Connected fluidboxes owned by machines and pumps: the endpoints the engine's
+/// fluid segments update. Pipes, undergrounds and tanks are counted separately
+/// as `fluid_entities`.
+fn fluid_endpoint_count(layout: &Layout, protos: &ProtoTable, fluids: &FluidReport) -> f64 {
+    let mut ends = HashSet::new();
+    for &(a, b) in &fluids.connections {
+        for (id, fb) in [a, b] {
+            let p = protos.get(layout.proto(id));
+            if p.role == Role::Machine || p.name == "pump" {
+                ends.insert((id, fb));
+            }
+        }
+    }
+    ends.len() as f64
 }
 
 pub fn is_fluid_name(name: &str) -> bool {
@@ -2057,5 +2093,79 @@ mod eval_regression_tests {
             eval_mw,
             rel_pwr_err
         );
+    }
+
+    /// Red-team finding (P1-2 / #15): the old proxy priced arms as
+    /// `inserter_count * avg_machine_utilization`, so bolting idle dummy machines onto a
+    /// working stamp diluted the average and *lowered* modeled ms/tick; beacons and pipes
+    /// were free. Real Factorio never runs faster because more entities exist.
+    #[test]
+    fn adding_idle_machines_beacons_or_pipes_never_lowers_modeled_ups() {
+        let catalog = load_catalog();
+        let protos = proto_table_from_catalog(&catalog);
+        let recipes = RecipeIndex::from_catalog(&catalog);
+        // A real producing stamp with arms, labs, beacons and oil fluid systems.
+        let base = build_sample_150spm_layout(&catalog, &protos, &recipes);
+        let cfg = LayoutEvalConfig { robot_count: 2000.0, ..LayoutEvalConfig::default() };
+        let ups = |layout: &Layout| {
+            let eval = evaluate_layout(layout, &protos, &catalog, &recipes, &cfg).unwrap();
+            (eval.analytical.spm, eval.analytical.ups.incremental_ms)
+        };
+        let (spm0, ms0) = ups(&base);
+        assert!(spm0 > 0.0 && ms0 > 0.0);
+
+        // Grow a 100x100 stamp to give the dummies free room to the east.
+        let mut grown = Layout::new(base.width + 60, base.height);
+        for id in base.ids() {
+            let mut spec = base.spec(id);
+            spec.tag = 0;
+            let nid = grown.insert(&protos, spec).unwrap();
+            *grown.logistics_mut(nid) = base.logistics(id).clone();
+        }
+        // Same machines and flow; every later step compares against this grown stamp.
+        let (spm_g, ms_g) = ups(&grown);
+        assert!((spm_g - spm0).abs() < 1e-9);
+
+        let sub = protos.id("substation").unwrap();
+        let am3 = protos.id("assembling-machine-3").unwrap();
+        let beacon = protos.id("beacon").unwrap();
+        let pipe = protos.id("pipe").unwrap();
+        let spd2 = protos.module_id("speed-module-2").unwrap();
+        let wall = recipes.id("stone-wall").unwrap();
+        let x0 = base.width + 2;
+        // Power the dummy field so they count as placed, powered entities.
+        for (x, y) in [(x0 + 8, 8), (x0 + 26, 8), (x0 + 44, 8), (x0 + 8, 26), (x0 + 26, 26), (x0 + 44, 26)] {
+            grown.insert(&protos, EntitySpec::new(sub, x, y, NORTH)).unwrap();
+        }
+        let (_, ms_powered) = ups(&grown);
+        assert!(ms_powered >= ms_g - 1e-12);
+
+        // Step 1: 24 idle assemblers with an unrelated recipe and no arms.
+        let mut idle = grown.clone();
+        for i in 0..24 {
+            let (x, y) = (x0 + 1 + (i % 12) * 4, 1 + (i / 12) * 4);
+            idle.insert(&protos, EntitySpec::new(am3, x, y, NORTH).with_recipe(wall)).unwrap();
+        }
+        let (spm1, ms1) = ups(&idle);
+        assert!((spm1 - spm0).abs() < 1e-6, "dummies must not change throughput");
+        assert!(ms1 > ms_powered, "idle machines lowered UPS cost: {ms1} <= {ms_powered}");
+
+        // Step 2: 12 beacons with speed modules, touching nothing that works.
+        let mut beaconed = idle.clone();
+        for i in 0..12 {
+            beaconed
+                .insert(&protos, EntitySpec::new(beacon, x0 + 1 + i * 4, 12, NORTH).with_modules(&[spd2, spd2]))
+                .unwrap();
+        }
+        let (_, ms2) = ups(&beaconed);
+        assert!(ms2 > ms1, "beacons were free: {ms2} <= {ms1}");
+
+        // Step 3: a 40-tile pipe run.
+        let mut piped = beaconed.clone();
+        for i in 0..40 {
+            piped.insert(&protos, EntitySpec::new(pipe, x0 + 1 + i, 20, NORTH)).unwrap();
+        }
+        let (_, ms3) = ups(&piped);
+        assert!(ms3 > ms2, "pipes were free: {ms3} <= {ms2}");
     }
 }

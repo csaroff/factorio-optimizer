@@ -102,8 +102,19 @@ pub struct LogisticsInput {
     /// Feature inputs for the UPS proxy.
     pub belt_tiles: f64,
     pub inserter_count: f64,
+    /// Full-rotation items/s of every placed arm. The proxy loads the solved
+    /// solid item flow onto these to count busy arms.
+    pub arm_capacities_ips: Vec<f64>,
     pub train_count: f64,
+    /// Provider/storage logistic chests (requesters are counted separately).
     pub logistic_chest_count: f64,
+    /// Requester and buffer chests.
+    pub requester_chest_count: f64,
+    /// Pipes, pipes-to-ground, pumps and storage tanks.
+    pub fluid_entity_count: f64,
+    /// Connected fluidboxes on machines and pumps. `None` estimates 4 per
+    /// chemistry/oil machine (abstract presets without a layout).
+    pub fluid_endpoint_count: Option<f64>,
 }
 
 impl Default for LogisticsInput {
@@ -119,8 +130,12 @@ impl Default for LogisticsInput {
             inserter_drain_watts: 0.0,
             belt_tiles: 0.0,
             inserter_count: 0.0,
+            arm_capacities_ips: Vec::new(),
             train_count: 0.0,
             logistic_chest_count: 0.0,
+            requester_chest_count: 0.0,
+            fluid_entity_count: 0.0,
+            fluid_endpoint_count: None,
         }
     }
 }
@@ -177,7 +192,7 @@ pub fn evaluate_analytical_with_overrides(
     let mut groups: Vec<MachineGroup> = Vec::with_capacity(input.machines.len());
     let mut power_entries: Vec<MachinePowerEntry> = Vec::with_capacity(input.machines.len());
     let mut estimated_beacons = 0.0;
-    let mut fluid_boxes = 0.0;
+    let mut estimated_fluid_endpoints = 0.0;
     for assignment in &input.machines {
         let recipe = input
             .network
@@ -208,7 +223,7 @@ pub fn evaluate_analytical_with_overrides(
         );
         if recipe.category == "chemistry" || recipe.category == "oil-processing" {
             // 2 input + 2 output fluidboxes is a good per-machine estimate.
-            fluid_boxes += assignment.machine_count * 4.0;
+            estimated_fluid_endpoints += assignment.machine_count * 4.0;
         }
     }
 
@@ -373,16 +388,18 @@ pub fn evaluate_analytical_with_overrides(
     });
 
     // --- UPS proxy ------------------------------------------------------------
-    let avg_machine_utilization = if machine_count_total > 0.0 {
-        active_machines / machine_count_total
-    } else {
-        0.0
-    };
-    let robot_trips_per_s = if input.logistics.robot_params.cargo_items > 0.0 {
-        robot_demand_items_per_s / input.logistics.robot_params.cargo_items
-    } else {
-        0.0
-    };
+    // Every solid item moved into or out of a machine or lab, and every import
+    // unloaded from a wagon, is one arm transfer. This is the physical work the
+    // arms do; it depends on the solved flow only, never on how many idle
+    // machines share the stamp.
+    let arm_items_per_s: f64 = flow
+        .items
+        .iter()
+        .filter(|i| !bridge::is_fluid_name(&i.item))
+        .map(|i| i.produced_per_s + i.consumed_by_recipes_per_s + i.consumed_by_sink_per_s + i.import_per_s)
+        .sum();
+    let active_inserters =
+        logistics::active_inserter_equivalents(arm_items_per_s, &input.logistics.arm_capacities_ips);
     let ups = ups_proxy(
         vec![
             ("active_machines".to_string(), active_machines),
@@ -390,16 +407,20 @@ pub fn evaluate_analytical_with_overrides(
                 "idle_machines".to_string(),
                 (machine_count_total - active_machines).max(0.0),
             ),
+            ("inserters".to_string(), input.logistics.inserter_count),
+            ("active_inserters".to_string(), active_inserters),
+            ("beacons".to_string(), total_beacons),
+            ("belt_tiles".to_string(), input.logistics.belt_tiles),
+            ("fluid_entities".to_string(), input.logistics.fluid_entity_count),
             (
-                "active_inserters".to_string(),
-                input.logistics.inserter_count * avg_machine_utilization,
+                "fluid_endpoints".to_string(),
+                input.logistics.fluid_endpoint_count.unwrap_or(estimated_fluid_endpoints),
             ),
             ("active_robots".to_string(), robot_report.active_robots),
-            ("robot_trips_per_s".to_string(), robot_trips_per_s),
-            ("belt_tiles".to_string(), input.logistics.belt_tiles),
-            ("fluid_boxes".to_string(), fluid_boxes),
-            ("active_trains".to_string(), input.logistics.train_count),
+            ("requester_chests".to_string(), input.logistics.requester_chest_count),
+            ("roboports".to_string(), input.logistics.roboport_count),
             ("logistic_chests".to_string(), input.logistics.logistic_chest_count),
+            ("trains".to_string(), input.logistics.train_count),
         ],
         input.ups_weights.as_deref(),
     );

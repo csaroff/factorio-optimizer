@@ -432,6 +432,14 @@ pub struct CompiledGraph {
     pub tile_machines: Vec<u32>,
 }
 
+/// Calibrated UPS weight by feature name (0 when absent).
+fn ups_weight(name: &str) -> f64 {
+    crate::logistics::DEFAULT_UPS_WEIGHTS_MS
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map_or(0.0, |(_, w)| *w)
+}
+
 #[inline(always)]
 fn profile_at(table: &[f64; MAX_BEACON_PROFILE], n: i32) -> f64 {
     if n <= 0 {
@@ -676,7 +684,10 @@ impl CompiledGraph {
                         inserter_drain_kw += ctx.proto_drain_kw[pid];
                     } else if ctx.proto_is_belt[pid] {
                         belt_tiles += ((r.x1 - r.x0) * (r.y1 - r.y0)) as f64;
-                    } else if ctx.proto_is_chest[pid] {
+                    } else if ctx.proto_is_chest[pid]
+                        && (p.name.contains("requester") || p.name.contains("buffer"))
+                    {
+                        // Only requesters scan for deliveries; provider chests measured ~0 ms.
                         chest_count += 1.0;
                     } else if ctx.proto_is_loco[pid] {
                         train_count += 1.0;
@@ -1129,11 +1140,13 @@ impl CompiledGraph {
 
         let fixed_non_beacon_kw =
             total_machine_drain_kw + inserter_drain_kw + roboport_count * (ROBOPORT_BASE_POWER_W * 1e-3);
-        let fixed_ups_ms = 1.5e-4 * inserter_count
-            + 2.0e-5 * belt_tiles
-            + 5.0e-4 * train_count
-            + 4.0e-5 * chest_count
-            + 1.0e-4 * roboport_count;
+        // Entity-count terms of the calibrated proxy (`logistics::DEFAULT_UPS_WEIGHTS_MS`).
+        // The fast scorer has no per-item flow, so busy arms are not priced here.
+        let fixed_ups_ms = ups_weight("inserters") * inserter_count
+            + ups_weight("belt_tiles") * belt_tiles
+            + ups_weight("trains") * train_count
+            + ups_weight("requester_chests") * chest_count
+            + ups_weight("roboports") * roboport_count;
 
         let charge_cap_kw = roboport_count * ctx.roboport_charging_kw;
         let inv_charge_cap_kw = if charge_cap_kw > 0.0 {
@@ -1161,8 +1174,8 @@ impl CompiledGraph {
             inv_charge_cap_kw,
             fixed_non_beacon_kw,
             fixed_ups_ms,
-            ups_per_active_machine_ms: 2.0e-4,
-            ups_per_flying_robot_ms: 3.5e-4,
+            ups_per_active_machine_ms: ups_weight("active_machines"),
+            ups_per_flying_robot_ms: ups_weight("active_robots"),
             recipes,
             num_recipes,
             slot_adv_oil: ctx.slot_adv_oil,
@@ -1361,7 +1374,9 @@ impl CompiledGraph {
 
         let flying_robots = actual_tiles_s * self.inv_robot_speed;
         let active_machines = dag_busy_per_spm * spm + self.lab_count * inv_lab;
+        let beacons = (self.beacon_count + beacon_delta).max(0) as f64;
         let ups_ms = (self.fixed_ups_ms
+            + beacons * ups_weight("beacons")
             + active_machines * self.ups_per_active_machine_ms
             + flying_robots * self.ups_per_flying_robot_ms)
             .max(1e-6);
