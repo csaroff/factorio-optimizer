@@ -1,6 +1,7 @@
 //! Multi-objective factory synthesis optimizer: free-form routing (Bake-off A)
 //! and structural search / ALNS / MAP-Elites / NSGA-II (Bake-off B).
 
+pub mod hybrid_smoke;
 pub mod production_router;
 pub mod router;
 pub mod scenarios;
