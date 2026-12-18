@@ -7,14 +7,18 @@
 //!
 //! The whole pipeline is buffer-driven and stateless:
 //!
-//! * [`types::CandidateBatch`] flattens layouts into fixed-slot arrays of
-//!   `#[repr(C)]`, `bytemuck::Pod` structs (candidate header, packed machine,
-//!   beacon, substation, roboport).
-//! * `shaders/eval_batch.metal` evaluates one candidate per threadgroup, with
-//!   the prelude generated from the Rust constants by [`shader`].
+//! * [`types::CandidateBatch`] flattens layouts into compact arrays of
+//!   `#[repr(C)]`, `bytemuck::Pod` structs (candidate header with per-array
+//!   offsets, packed machine, beacon, substation, roboport).
+//! * `shaders/eval_batch.metal` evaluates one candidate per 128-thread
+//!   threadgroup through a device-memory spatial index (16x16-tile bins), with
+//!   the prelude generated from the Rust constants by [`shader`]. Capacities:
+//!   1024 machines, 1024 beacons, 128 substations, 64 roboports, 256x256
+//!   tiles, in ~3.5 KB of threadgroup memory.
 //! * `src/metal_bridge.m` compiles that shader at runtime
-//!   (`newLibraryWithSource:`) and dispatches it through a single
-//!   `MTLResourceStorageModeShared` buffer set - unified memory, zero copy.
+//!   (`newLibraryWithSource:`) and dispatches it through
+//!   `MTLResourceStorageModeShared` buffers (unified memory) plus a private
+//!   scratch buffer for the spatial index.
 //! * [`evaluate_cpu`] recomputes every score with plain scalar code, which is
 //!   what the parity suite in `src/tests.rs` compares against.
 //!
@@ -24,6 +28,10 @@
 //! `1/sqrt(n)` diminishing returns, and the resulting machine power / weighted
 //! speed aggregates.
 //!
+//! [`layout_bridge::LayoutBridge`] converts real `factorio_layout::Layout`s
+//! (machines, beacons, substations, roboports) into candidates, so
+//! synthesizers can batch-score them on the GPU directly.
+//!
 //! For optimization over one fixed factory, [`proposals`] adds a shared-base
 //! evaluator: the base state ([`proposals::CompiledGpuBase`]) is uploaded once
 //! and 16-byte mutations ([`proposals::Proposal`]) - recipe swaps, beacon module
@@ -32,6 +40,7 @@
 //! [`proposals::cpu_eval_proposals`] as the exact scalar reference.
 
 pub mod cpu_ref;
+pub mod layout_bridge;
 pub mod proposals;
 pub mod shader;
 pub mod types;
@@ -42,6 +51,7 @@ pub mod metal;
 pub mod metal_proposals;
 
 pub use cpu_ref::{evaluate_candidate, evaluate_cpu};
+pub use layout_bridge::{nauvis_stats, Bridged, KindStats, LayoutBridge, NAUVIS_MACHINES};
 
 #[cfg(target_os = "macos")]
 pub use metal::MetalEvaluator;
@@ -71,6 +81,9 @@ pub enum Error {
     /// A layout is larger than the kernel can address.
     #[error("layout bounds {width}x{height} exceed the {max}x{max} kernel limit")]
     Bounds { width: u32, height: u32, max: u32 },
+    /// A `factorio_layout::Layout` cannot be represented as a candidate.
+    #[error("layout conversion: {0}")]
+    Layout(String),
     /// The Metal bridge reported a failure.
     #[error("Metal bridge error: {0}")]
     Metal(String),

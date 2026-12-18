@@ -17,14 +17,19 @@
 //! 3. **Beacon influence** - for a machine touched by `n` beacon supply boxes,
 //!    the effect is `effectivity * (1 / sqrt(n)) * sum(beacon bonuses)`, with
 //!    `effectivity = 1.5`.
-//! 4. **Machine power** - `base * max(0.20, 1 + own consumption + beacon
+//! 4. **Machine speed** - `base_speed * (1 + own speed + beacon speed) *
+//!    (1 + own productivity + beacon productivity)`.
+//! 5. **Machine power** - `base * max(0.20, 1 + own consumption + beacon
 //!    consumption) + idle drain`.
-//! 5. **Roboport separation** - logistic zones of the 2x2 tiling must be at
+//! 6. **Roboport separation** - logistic zones of the 2x2 tiling must be at
 //!    least one empty tile apart.
-//! 6. **Occupancy** - tiles of the stamp covered by at least one footprint.
+//! 7. **Occupancy** - tiles of the stamp covered by at least one footprint.
+//!
+//! This reference deliberately stays brute force (O(N^2) pair scans) so it
+//! shares nothing with the kernel's spatial index beyond the rules themselves.
 
 use crate::types::{
-    CandidateBatch, GpuScore, Rect, BEACON_EFFECTIVITY, BITSET_WORDS, MAX_WIDTH,
+    CandidateBatch, GpuScore, Rect, BEACON_EFFECTIVITY, BITSET_ROW_WORDS, MAX_HEIGHT,
     MIN_LOGISTIC_GAP_TILES, MIN_POWER_FACTOR, ROBOPORT_LOGISTIC_MARGIN, SUBSTATION_SUPPLY_MARGIN,
 };
 
@@ -44,8 +49,8 @@ pub fn evaluate_candidate(batch: &CandidateBatch, candidate: usize) -> GpuScore 
     let roboports = header.roboport_count as usize;
     let total = machines + beacons + substations + roboports;
 
-    // Flatten the four arrays into one indexed entity list, exactly like the
-    // kernel's threadgroup table.
+    // Flatten the four arrays into one indexed entity list, in the same order
+    // the kernel numbers its entities.
     let mut rects = Vec::with_capacity(total);
     let mut needs_power = Vec::with_capacity(total);
     for slot in 0..machines {
@@ -125,7 +130,7 @@ pub fn evaluate_candidate(batch: &CandidateBatch, candidate: usize) -> GpuScore 
         } else {
             0.0
         };
-        let speed_multiplier = 1.0 + factor * speed_sum;
+        let speed_multiplier = 1.0 + machine.own_speed_bonus + factor * speed_sum;
         let prod_bonus = factor * prod_sum;
         let consumption_multiplier = (1.0 + machine.consumption_bonus + factor * consumption_sum)
             .max(MIN_POWER_FACTOR);
@@ -169,13 +174,13 @@ pub fn evaluate_candidate(batch: &CandidateBatch, candidate: usize) -> GpuScore 
     }
 
     // 6. Occupied tiles: union of the footprints clipped to the stamp.
-    let mut bitset = vec![0u32; BITSET_WORDS];
+    let mut bitset = vec![0u32; BITSET_ROW_WORDS * MAX_HEIGHT as usize];
     for entity in &rects {
         if let Some(clipped) = entity.clipped(width, height) {
             for y in clipped.y0..=clipped.y1 {
                 for x in clipped.x0..=clipped.x1 {
-                    let bit = (y as u32) * MAX_WIDTH + x as u32;
-                    bitset[(bit / 32) as usize] |= 1 << (bit % 32);
+                    let word = y as usize * BITSET_ROW_WORDS + x as usize / 32;
+                    bitset[word] |= 1 << (x % 32);
                 }
             }
         }

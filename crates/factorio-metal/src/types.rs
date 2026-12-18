@@ -20,26 +20,64 @@ use bytemuck::{Pod, Zeroable};
 
 /// Machine slots per candidate. Machines are the entities that receive beacon
 /// effects and consume power.
-pub const MAX_MACHINES: usize = 64;
+pub const MAX_MACHINES: usize = 1024;
 /// Beacon slots per candidate.
-pub const MAX_BEACONS: usize = 16;
+pub const MAX_BEACONS: usize = 1024;
 /// Substation slots per candidate.
-pub const MAX_SUBSTATIONS: usize = 8;
+pub const MAX_SUBSTATIONS: usize = 128;
 /// Roboport slots per candidate.
-pub const MAX_ROBOPORTS: usize = 4;
+pub const MAX_ROBOPORTS: usize = 64;
 /// Total flattened entity slots per candidate (machines, then beacons, then
 /// substations, then roboports).
 pub const MAX_ENTITIES: usize = MAX_MACHINES + MAX_BEACONS + MAX_SUBSTATIONS + MAX_ROBOPORTS;
 
 /// Widest candidate the tile bitset in the kernel can address.
-pub const MAX_WIDTH: u32 = 128;
+pub const MAX_WIDTH: u32 = 256;
 /// Tallest candidate the tile bitset in the kernel can address.
-pub const MAX_HEIGHT: u32 = 128;
-/// 32-bit words needed for a [`MAX_WIDTH`] x [`MAX_HEIGHT`] tile bitset.
-pub const BITSET_WORDS: usize = (MAX_WIDTH as usize * MAX_HEIGHT as usize).div_ceil(32);
+pub const MAX_HEIGHT: u32 = 256;
+/// 32-bit words per tile row of the occupancy bitset.
+pub const BITSET_ROW_WORDS: usize = (MAX_WIDTH as usize).div_ceil(32);
 
-/// Threads cooperating on one candidate (one threadgroup per candidate).
-pub const THREADS_PER_CANDIDATE: usize = 32;
+/// Threads cooperating on one candidate (one threadgroup per candidate, four
+/// 32-wide SIMD groups).
+pub const THREADS_PER_CANDIDATE: usize = 128;
+
+/// Largest footprint edge of any entity the kernel knows (the 5x5 refinery).
+pub const MAX_FOOTPRINT: i32 = 5;
+/// The kernel buckets entities by their top-left tile into square bins of
+/// `1 << BIN_SHIFT` tiles. Every interaction (overlap, beacon supply,
+/// substation supply) reaches at most one bin away, so a 3x3 bin neighbourhood
+/// finds every partner exactly.
+pub const BIN_SHIFT: u32 = 4;
+/// Bin edge in tiles.
+pub const BIN_SIZE: i32 = 1 << BIN_SHIFT;
+/// Bins per axis: one per 16 tiles of the stamp plus an overflow bin. Anchors
+/// beyond the stamp are clamped into the overflow bin, which stays exact:
+/// a clamped anchor is `>= MAX_WIDTH`, more than a bin away from anything two
+/// bins further in.
+pub const BINS_PER_AXIS: usize = (MAX_WIDTH as usize >> BIN_SHIFT) + 1;
+/// Total bins per candidate.
+pub const BIN_COUNT: usize = BINS_PER_AXIS * BINS_PER_AXIS;
+/// Tile rows per occupancy band: the kernel counts occupancy one band at a
+/// time so the threadgroup bitset stays at `BAND_ROWS * BITSET_ROW_WORDS`
+/// words regardless of the stamp height.
+pub const BAND_ROWS: u32 = 64;
+/// 32-bit words of the per-band threadgroup occupancy bitset.
+pub const BAND_WORDS: usize = BAND_ROWS as usize * BITSET_ROW_WORDS;
+/// SIMD groups per threadgroup (Apple GPUs run 32-wide SIMD groups).
+pub const SIMD_GROUPS: usize = THREADS_PER_CANDIDATE / 32;
+
+/// Static threadgroup memory of `eval_batch`, mirrored from the
+/// `threadgroup` declarations in the shader (bin table, lane bins, band
+/// bitset, SIMD-group partials). The pipeline reports the real number; the
+/// tests check both against the 32 KB Apple limit.
+pub const THREADGROUP_BYTES: usize = BIN_COUNT * 4
+    + THREADS_PER_CANDIDATE * 2
+    + BAND_WORDS * 4
+    + SIMD_GROUPS * 5 * 4
+    + SIMD_GROUPS * 2 * 4;
+const _: () = assert!(THREADGROUP_BYTES <= 8 * 1024);
+const _: () = assert!(BAND_ROWS % BIN_SIZE as u32 == 0 && THREADS_PER_CANDIDATE % 32 == 0);
 
 /// Beacon footprint edge (standard 3x3 beacon).
 pub const BEACON_SIZE: i32 = 3;
@@ -68,6 +106,16 @@ const _: () = assert!(BEACON_SIZE + 2 * BEACON_SUPPLY_MARGIN == 9);
 const _: () = assert!(SUBSTATION_SIZE + 2 * SUBSTATION_SUPPLY_MARGIN == 18);
 const _: () = assert!(ROBOPORT_SIZE + 2 * ROBOPORT_LOGISTIC_MARGIN == 50);
 
+// Bin exactness: two entities interact only when their anchors are at most
+// `MAX_FOOTPRINT - 1 + margin` tiles apart; that must fit in one bin so the
+// 3x3 neighbourhood is enough. The substation margin is the widest reach.
+const _: () = assert!(MAX_FOOTPRINT - 1 + SUBSTATION_SUPPLY_MARGIN <= BIN_SIZE);
+const _: () = assert!(MAX_FOOTPRINT - 1 + BEACON_SUPPLY_MARGIN <= BIN_SIZE);
+const _: () = assert!(ROBOPORT_SIZE <= MAX_FOOTPRINT && BEACON_SIZE <= MAX_FOOTPRINT);
+const _: () = assert!(MAX_WIDTH == MAX_HEIGHT && MAX_WIDTH % BIN_SIZE as u32 == 0);
+// Entity indices are packed into 16 bits of the kernel's sorted entries.
+const _: () = assert!(MAX_ENTITIES < (1 << 16));
+
 /// Machine kinds the evaluator understands.
 ///
 /// The discriminant is part of the GPU contract (`FOPT_KIND_*` in the shader
@@ -80,6 +128,7 @@ pub enum EntityKind {
     ChemicalPlant = 2,
     OilRefinery = 3,
     Lab = 4,
+    Centrifuge = 5,
 }
 
 /// Discriminant of [`EntityKind::OilRefinery`], mirrored into the shader.
@@ -93,7 +142,8 @@ impl EntityKind {
             EntityKind::AssemblingMachine3
             | EntityKind::ElectricFurnace
             | EntityKind::ChemicalPlant
-            | EntityKind::Lab => (3, 3),
+            | EntityKind::Lab
+            | EntityKind::Centrifuge => (3, 3),
         }
     }
 
@@ -105,6 +155,7 @@ impl EntityKind {
             2 => EntityKind::ChemicalPlant,
             3 => EntityKind::OilRefinery,
             4 => EntityKind::Lab,
+            5 => EntityKind::Centrifuge,
             _ => EntityKind::AssemblingMachine3,
         }
     }
@@ -163,8 +214,8 @@ impl Rect {
     }
 }
 
-/// Per-candidate header: dimensions plus how many slots of each entity array
-/// are live. Dead slots hold all-zero entities and are ignored.
+/// Per-candidate header: dimensions, entity counts and where the candidate's
+/// entities start in each (compact, unpadded) batch array.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod, Zeroable)]
 pub struct CandidateHeader {
@@ -174,8 +225,18 @@ pub struct CandidateHeader {
     pub beacon_count: u32,
     pub substation_count: u32,
     pub roboport_count: u32,
+    /// First index of this candidate in [`CandidateBatch::entities`].
+    pub machine_offset: u32,
+    /// First index of this candidate in [`CandidateBatch::beacons`].
+    pub beacon_offset: u32,
+    /// First index of this candidate in [`CandidateBatch::substations`].
+    pub substation_offset: u32,
+    /// First index of this candidate in [`CandidateBatch::roboports`].
+    pub roboport_offset: u32,
+    /// First slot of this candidate in the kernel's per-entity scratch buffer
+    /// (sum of the entity counts of all earlier candidates).
+    pub entity_offset: u32,
     pub pad0: u32,
-    pub pad1: u32,
 }
 
 impl CandidateHeader {
@@ -198,7 +259,8 @@ pub struct PackedEntity {
     pub y: u16,
     pub kind: u16,
     pub pad0: u16,
-    /// Crafting speed including the machine's own speed modules.
+    /// Crafting speed before beacons (see [`Self::own_speed_bonus`] for how
+    /// own speed modules may be expressed instead).
     pub base_speed: f32,
     /// Productivity including the machine's own productivity modules.
     pub base_prod: f32,
@@ -209,7 +271,12 @@ pub struct PackedEntity {
     /// Consumption bonus of the machine's own modules, added to the beacon
     /// bonus before the 20% floor is applied.
     pub consumption_bonus: f32,
-    pub pad1: [u32; 3],
+    /// Speed bonus of the machine's own modules, added to the beacon speed
+    /// bonus (Factorio sums all speed effects): the speed multiplier is
+    /// `1 + own_speed_bonus + beacon speed`. Callers that prefer to fold their
+    /// modules into `base_speed` leave this at zero.
+    pub own_speed_bonus: f32,
+    pub pad1: [u32; 2],
 }
 
 impl Default for PackedEntity {
@@ -224,7 +291,8 @@ impl Default for PackedEntity {
             base_power_kw: 375.0,
             idle_drain_kw: 7.5,
             consumption_bonus: 0.0,
-            pad1: [0; 3],
+            own_speed_bonus: 0.0,
+            pad1: [0; 2],
         }
     }
 }
@@ -241,7 +309,8 @@ impl PackedEntity {
             base_power_kw: stats.base_power_kw,
             idle_drain_kw: stats.idle_drain_kw,
             consumption_bonus: stats.consumption_bonus,
-            pad1: [0; 3],
+            own_speed_bonus: stats.own_speed_bonus,
+            pad1: [0; 2],
         }
     }
 
@@ -259,6 +328,7 @@ impl PackedEntity {
             base_power_kw: self.base_power_kw,
             idle_drain_kw: self.idle_drain_kw,
             consumption_bonus: self.consumption_bonus,
+            own_speed_bonus: self.own_speed_bonus,
         }
     }
 }
@@ -271,6 +341,8 @@ pub struct MachineStats {
     pub base_power_kw: f32,
     pub idle_drain_kw: f32,
     pub consumption_bonus: f32,
+    /// See [`PackedEntity::own_speed_bonus`].
+    pub own_speed_bonus: f32,
 }
 
 impl Default for MachineStats {
@@ -287,7 +359,13 @@ impl MachineStats {
         idle_drain_kw: f32,
         consumption_bonus: f32,
     ) -> Self {
-        Self { base_speed, base_prod, base_power_kw, idle_drain_kw, consumption_bonus }
+        Self { base_speed, base_prod, base_power_kw, idle_drain_kw, consumption_bonus, own_speed_bonus: 0.0 }
+    }
+
+    /// Sets the own-module speed bonus that is summed with the beacon bonus.
+    pub const fn with_own_speed_bonus(mut self, own_speed_bonus: f32) -> Self {
+        self.own_speed_bonus = own_speed_bonus;
+        self
     }
 }
 
@@ -500,9 +578,12 @@ impl CandidateLayout {
     }
 }
 
-/// A batch of candidates flattened into the exact buffers the kernel reads:
-/// fixed-size slots per candidate, in machine / beacon / substation / roboport
-/// order.
+/// A batch of candidates flattened into the exact buffers the kernel reads.
+///
+/// Entities are stored compactly (no padding slots): each candidate's
+/// machines, beacons, substations and roboports are contiguous runs located by
+/// the offsets in its [`CandidateHeader`]. A 300-entity stamp therefore costs
+/// 300 entities of upload, not the 2240-slot worst case.
 #[derive(Clone, Debug, Default)]
 pub struct CandidateBatch {
     pub candidates: Vec<CandidateHeader>,
@@ -510,6 +591,8 @@ pub struct CandidateBatch {
     pub beacons: Vec<PackedBeacon>,
     pub substations: Vec<PackedSubstation>,
     pub roboports: Vec<PackedRoboport>,
+    /// Sum of every candidate's entity count (size of the kernel scratch).
+    pub total_entities: usize,
 }
 
 impl CandidateBatch {
@@ -526,8 +609,7 @@ impl CandidateBatch {
         Ok(batch)
     }
 
-    /// Appends one layout, padding its entity arrays to the kernel's fixed slot
-    /// counts.
+    /// Appends one layout.
     pub fn push(&mut self, layout: &CandidateLayout) -> crate::Result<()> {
         layout.validate()?;
         self.candidates.push(CandidateHeader {
@@ -537,21 +619,18 @@ impl CandidateBatch {
             beacon_count: layout.beacons.len() as u32,
             substation_count: layout.substations.len() as u32,
             roboport_count: layout.roboports.len() as u32,
+            machine_offset: self.entities.len() as u32,
+            beacon_offset: self.beacons.len() as u32,
+            substation_offset: self.substations.len() as u32,
+            roboport_offset: self.roboports.len() as u32,
+            entity_offset: self.total_entities as u32,
             pad0: 0,
-            pad1: 0,
         });
-        for slot in 0..MAX_MACHINES {
-            self.entities.push(layout.machines.get(slot).copied().unwrap_or_default());
-        }
-        for slot in 0..MAX_BEACONS {
-            self.beacons.push(layout.beacons.get(slot).copied().unwrap_or_default());
-        }
-        for slot in 0..MAX_SUBSTATIONS {
-            self.substations.push(layout.substations.get(slot).copied().unwrap_or_default());
-        }
-        for slot in 0..MAX_ROBOPORTS {
-            self.roboports.push(layout.roboports.get(slot).copied().unwrap_or_default());
-        }
+        self.entities.extend_from_slice(&layout.machines);
+        self.beacons.extend_from_slice(&layout.beacons);
+        self.substations.extend_from_slice(&layout.substations);
+        self.roboports.extend_from_slice(&layout.roboports);
+        self.total_entities += layout.entity_count();
         Ok(())
     }
 
@@ -568,24 +647,24 @@ impl CandidateBatch {
         &self.candidates[candidate]
     }
 
-    /// Machine slot `slot` of candidate `candidate`.
+    /// Machine `slot` of candidate `candidate`.
     pub fn machine(&self, candidate: usize, slot: usize) -> &PackedEntity {
-        &self.entities[candidate * MAX_MACHINES + slot]
+        &self.entities[self.header(candidate).machine_offset as usize + slot]
     }
 
-    /// Beacon slot `slot` of candidate `candidate`.
+    /// Beacon `slot` of candidate `candidate`.
     pub fn beacon(&self, candidate: usize, slot: usize) -> &PackedBeacon {
-        &self.beacons[candidate * MAX_BEACONS + slot]
+        &self.beacons[self.header(candidate).beacon_offset as usize + slot]
     }
 
-    /// Substation slot `slot` of candidate `candidate`.
+    /// Substation `slot` of candidate `candidate`.
     pub fn substation(&self, candidate: usize, slot: usize) -> &PackedSubstation {
-        &self.substations[candidate * MAX_SUBSTATIONS + slot]
+        &self.substations[self.header(candidate).substation_offset as usize + slot]
     }
 
-    /// Roboport slot `slot` of candidate `candidate`.
+    /// Roboport `slot` of candidate `candidate`.
     pub fn roboport(&self, candidate: usize, slot: usize) -> &PackedRoboport {
-        &self.roboports[candidate * MAX_ROBOPORTS + slot]
+        &self.roboports[self.header(candidate).roboport_offset as usize + slot]
     }
 
     /// Byte ranges of the buffers, as the Metal bridge expects them.
@@ -598,4 +677,13 @@ impl CandidateBatch {
             std::mem::size_of_val(self.roboports.as_slice()),
         ]
     }
+
+    /// Bytes of device scratch the kernel needs for its spatial index (one
+    /// 8-byte sorted entry per entity).
+    pub fn scratch_bytes(&self) -> usize {
+        self.total_entities * SCRATCH_ENTRY_BYTES
+    }
 }
+
+/// Size of one kernel scratch entry (`uint2`: packed anchor + index/size).
+pub const SCRATCH_ENTRY_BYTES: usize = 8;

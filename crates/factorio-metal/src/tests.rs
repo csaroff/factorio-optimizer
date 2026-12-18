@@ -6,7 +6,8 @@
 //! rounding-order noise, bounded by `MAX_RELATIVE_ERROR`.
 //!
 //! Run with `cargo test -p factorio-metal --release -- --nocapture` to see the
-//! parity summary and the M1 Pro throughput numbers.
+//! parity summary and the M1 Pro throughput numbers (including the
+//! expanded-capacity 256x256 stress layouts).
 
 use std::time::{Duration, Instant};
 
@@ -16,7 +17,7 @@ use rand::{Rng, SeedableRng};
 use crate::cpu_ref::{evaluate_candidate, evaluate_cpu};
 use crate::metal::MetalEvaluator;
 use crate::types::{
-    BeaconBonuses, CandidateBatch, CandidateLayout, EntityKind, GpuScore, MachineStats,
+    THREADGROUP_BYTES, BeaconBonuses, CandidateBatch, CandidateLayout, EntityKind, GpuScore, MachineStats,
     PackedBeacon, PackedEntity, PackedRoboport, PackedSubstation, MAX_BEACONS, MAX_HEIGHT,
     MAX_MACHINES, MAX_ROBOPORTS, MAX_SUBSTATIONS, MAX_WIDTH,
 };
@@ -24,12 +25,13 @@ use crate::types::{
 /// Float outputs of the kernel are only allowed to differ by rounding order.
 const MAX_RELATIVE_ERROR: f32 = 1e-5;
 
-const KINDS: [EntityKind; 5] = [
+const KINDS: [EntityKind; 6] = [
     EntityKind::AssemblingMachine3,
     EntityKind::ElectricFurnace,
     EntityKind::ChemicalPlant,
     EntityKind::OilRefinery,
     EntityKind::Lab,
+    EntityKind::Centrifuge,
 ];
 
 /// Beacon module fills used by the generators, including a consumption bonus
@@ -184,21 +186,34 @@ fn adversarial_layouts() -> Vec<(&'static str, CandidateLayout)> {
     layout.push_machine(machine(EntityKind::AssemblingMachine3, 21, 21));
     cases.push(("entities-outside-stamp", layout));
 
-    // Capacity limit: every slot used at the maximum addressable size.
+    // Capacity limit: every slot used at the maximum addressable size, on a
+    // collision-free grid so every phase sees real work.
+    cases.push(("full-capacity", full_capacity_layout()));
+
+    // Entities far outside the stamp, at the edge of the u16 grid: they land
+    // in the kernel's overflow bin and must still collide with each other.
     let mut layout = CandidateLayout::new(MAX_WIDTH, MAX_HEIGHT);
-    for i in 0..MAX_MACHINES {
-        layout.push_machine(machine(KINDS[i % KINDS.len()], (i as u16 % 8) * 6, (i as u16 / 8) * 6));
+    for (x, y) in [(65_530u16, 65_530u16), (65_532, 65_531), (255, 255), (256, 254), (253, 256)] {
+        layout.push_machine(machine(EntityKind::OilRefinery, x, y));
     }
-    for i in 0..MAX_BEACONS {
-        layout.push_beacon(beacon(i as u16 * 5 + 1, 60, BEACON_FILLS[i % BEACON_FILLS.len()]));
+    layout.push_beacon(beacon(65_534, 65_533, BeaconBonuses::default()));
+    layout.push_beacon(beacon(258, 258, BeaconBonuses::default()));
+    layout.push_substation(PackedSubstation::new(254, 254));
+    layout.push_substation(PackedSubstation::new(65_000, 3));
+    layout.push_roboport(PackedRoboport::new(252, 252));
+    cases.push(("far-outside-stamp", layout));
+
+    // Bin borders: pairs straddling every 16-tile bin edge at the maximum
+    // interaction reach (substation supply 8 + 2x2 footprint, beacon supply 3).
+    let mut layout = CandidateLayout::new(MAX_WIDTH, MAX_HEIGHT);
+    for edge in (16u16..256).step_by(16) {
+        layout.push_substation(PackedSubstation::new(edge - 2, edge - 2));
+        layout.push_machine(machine(EntityKind::AssemblingMachine3, edge + 8, edge - 1));
+        layout.push_machine(machine(EntityKind::AssemblingMachine3, edge + 9, 3));
+        layout.push_beacon(beacon(edge - 5, 3, BeaconBonuses::default()));
+        layout.push_beacon(beacon(edge + 1, edge + 5, BEACON_FILLS[2]));
     }
-    for i in 0..MAX_SUBSTATIONS {
-        layout.push_substation(PackedSubstation::new(10 + i as u16 * 12, 10));
-    }
-    for i in 0..MAX_ROBOPORTS {
-        layout.push_roboport(PackedRoboport::new(i as u16 * 4, 100));
-    }
-    cases.push(("full-capacity", layout));
+    cases.push(("bin-borders", layout));
 
     cases
 }
@@ -211,6 +226,39 @@ fn random_stats(rng: &mut StdRng) -> MachineStats {
         rng.gen_range(0.0..=20.0),
         rng.gen_range(-0.6..=0.6),
     )
+    .with_own_speed_bonus(rng.gen_range(-0.3..=1.2))
+}
+
+/// Every slot of every entity array used, collision-free, on a 256x256 stamp:
+/// 1024 machines and 1024 beacons interleaved on a 4-tile pitch (machine rows
+/// at y = 8r, beacon rows at y = 8r + 4), then a band of substations and a
+/// row of roboports along the bottom.
+fn full_capacity_layout() -> CandidateLayout {
+    let mut layout = CandidateLayout::new(MAX_WIDTH, MAX_HEIGHT);
+    for i in 0..MAX_MACHINES {
+        let (col, row) = ((i % 64) as u16, (i / 64) as u16);
+        let kind = [
+            EntityKind::AssemblingMachine3,
+            EntityKind::ElectricFurnace,
+            EntityKind::ChemicalPlant,
+            EntityKind::Lab,
+            EntityKind::Centrifuge,
+        ][i % 5];
+        let stats = MachineStats::default().with_own_speed_bonus(0.1 * (i % 3) as f32);
+        layout.push_machine(PackedEntity::new(kind, col * 4, row * 8, stats));
+        layout.push_beacon(beacon(col * 4, row * 8 + 4, BEACON_FILLS[i % BEACON_FILLS.len()]));
+    }
+    // Substations: 2x2 blocks in rows y = 132 and 134 (64 per row).
+    for i in 0..MAX_SUBSTATIONS as u16 {
+        layout.push_substation(PackedSubstation::new((i % 64) * 4, 132 + (i / 64) * 2));
+    }
+    // Roboports: one 4x4 row along the bottom edge.
+    for i in 0..MAX_ROBOPORTS as u16 {
+        layout.push_roboport(PackedRoboport::new(i * 4, 250));
+    }
+    assert_eq!(layout.machines.len(), MAX_MACHINES);
+    assert_eq!(layout.beacons.len(), MAX_BEACONS);
+    layout
 }
 
 /// A randomized layout; `index` steers the shape so the corpus sweeps empty,
@@ -374,7 +422,7 @@ fn cpu_reference_matches_hand_computed_expectations() {
     assert_eq!(refinery.occupied_tiles, 25 + 9 - 1);
 
     let beacons = score("beacon-max");
-    assert_eq!(beacons.total_beacon_links, MAX_BEACONS as u32);
+    assert_eq!(beacons.total_beacon_links, 16);
     // 1.5 * (1/sqrt(16)) * 16 beacons = 6.0 effect multiplier.
     assert_close(beacons.total_weighted_speed, 1.25 * (1.0 + 6.0 * 0.6), "beacon speed");
     assert_close(beacons.total_power_kw, 375.0 * (1.0 + 6.0 * 1.2) + 7.5, "beacon power");
@@ -472,5 +520,87 @@ fn candidate_at_a_time_matches_batch() {
     let batched = evaluate_cpu(&batch);
     for (index, expected) in batched.iter().enumerate() {
         assert_eq!(&evaluate_candidate(&batch, index), expected, "candidate {index}");
+    }
+}
+
+/// The kernel's threadgroup footprint must not grow with the entity
+/// capacities: it has to fit Apple's 32 KB limit with room for several
+/// resident threadgroups per core.
+#[test]
+fn threadgroup_memory_stays_small_at_full_capacity() {
+    let evaluator = MetalEvaluator::new().expect("Metal evaluator");
+    let bytes = evaluator.threadgroup_memory_bytes() as usize;
+    println!(
+        "eval_batch threadgroup memory: {bytes} bytes (static estimate {THREADGROUP_BYTES}), capacities {MAX_MACHINES} machines / {MAX_BEACONS} beacons / {MAX_SUBSTATIONS} substations / {MAX_ROBOPORTS} roboports on {MAX_WIDTH}x{MAX_HEIGHT}"
+    );
+    assert!(bytes <= 32 * 1024, "threadgroup memory {bytes} exceeds 32 KB");
+    assert!(bytes <= 8 * 1024, "threadgroup memory {bytes} should stay well under 8 KB for occupancy");
+    assert!(bytes >= THREADGROUP_BYTES, "static estimate {THREADGROUP_BYTES} exceeds the real {bytes}");
+}
+
+/// A dense 256x256 stress layout of about 1000 entities: machines and beacons
+/// randomly scattered (so collisions, partial beacon cover and power gaps all
+/// occur), with substations and roboports.
+fn stress_layout(rng: &mut StdRng) -> CandidateLayout {
+    let mut layout = CandidateLayout::new(MAX_WIDTH, MAX_HEIGHT);
+    for _ in 0..520 {
+        let kind = KINDS[rng.gen_range(0..KINDS.len())];
+        layout.push_machine(PackedEntity::new(kind, rng.gen_range(0..252), rng.gen_range(0..252), random_stats(rng)));
+    }
+    for _ in 0..400 {
+        let fill = BEACON_FILLS[rng.gen_range(0..BEACON_FILLS.len())];
+        layout.push_beacon(beacon(rng.gen_range(0..254), rng.gen_range(0..254), fill));
+    }
+    for _ in 0..64 {
+        layout.push_substation(PackedSubstation::new(rng.gen_range(0..255), rng.gen_range(0..255)));
+    }
+    for _ in 0..16 {
+        layout.push_roboport(PackedRoboport::new(rng.gen_range(0..253), rng.gen_range(0..253)));
+    }
+    layout
+}
+
+/// Throughput at the expanded capacities: 1000-entity 256x256 stress layouts
+/// and the 2240-entity all-slots layout.
+#[test]
+fn benchmark_throughput_at_expanded_capacity() {
+    let evaluator = MetalEvaluator::new().expect("Metal evaluator");
+    let mut rng = StdRng::seed_from_u64(0x0256_0256);
+    let mut cases: Vec<(&str, Vec<CandidateLayout>)> = Vec::new();
+    cases.push(("1000-entity 256x256 stress", (0..512).map(|_| stress_layout(&mut rng)).collect()));
+    cases.push(("2240-entity full capacity", vec![full_capacity_layout(); 128]));
+
+    for (name, layouts) in cases {
+        let batch = CandidateBatch::from_layouts(&layouts).expect("valid batch");
+        let gpu_scores = evaluator.eval(&batch).expect("gpu warmup");
+        let mut gpu_best = Duration::MAX;
+        for _ in 0..10 {
+            let start = Instant::now();
+            evaluator.eval(&batch).expect("gpu evaluation");
+            gpu_best = gpu_best.min(start.elapsed());
+        }
+        let start = Instant::now();
+        let cpu_scores = evaluate_cpu(&batch);
+        let cpu_elapsed = start.elapsed();
+        let mut worst = 0.0f32;
+        for (index, (gpu, cpu)) in gpu_scores.iter().zip(&cpu_scores).enumerate() {
+            worst = worst.max(compare_scores(&format!("{name}[{index}]"), gpu, cpu));
+        }
+        let rate = |d: Duration| batch.len() as f64 / d.as_secs_f64();
+        println!(
+            "benchmark {name}: {} candidates, collisions/candidate {}, beacon links {}",
+            batch.len(),
+            cpu_scores[0].collision_pairs,
+            cpu_scores[0].total_beacon_links
+        );
+        println!(
+            "  GPU {:>8.3} ms {:>10.0} candidates/s   CPU single thread {:>9.3} ms {:>8.0} candidates/s   speedup {:.0}x   worst rel err {worst:e}",
+            gpu_best.as_secs_f64() * 1e3,
+            rate(gpu_best),
+            cpu_elapsed.as_secs_f64() * 1e3,
+            rate(cpu_elapsed),
+            cpu_elapsed.as_secs_f64() / gpu_best.as_secs_f64()
+        );
+        assert!(gpu_best < cpu_elapsed, "{name}: GPU slower than CPU");
     }
 }

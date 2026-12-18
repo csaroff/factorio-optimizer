@@ -14,7 +14,7 @@ use super::{
     unpack_i16_lo, BaseBeaconSpec, BaseBuilder, BaseMachineSpec, BaseRecipe, BeaconLookup,
     CompiledGpuBase, Proposal, ProposalScore, FLAG_NO_DEMAND, FLAG_OIL_JAM, FLAG_OIL_LIMITED,
     FLAG_POWER_FLOOR, KIND_BEACON_DELTA, KIND_CACHED_EVAL, KIND_MACHINE_MODULE_SWAP,
-    KIND_SWAP_RECIPES, MAX_BEACONS, MAX_MACHINES, MAX_RECIPES, NO_RECIPE, OIL_ADVANCED, OIL_BASIC,
+    KIND_SWAP_RECIPES, MAX_BEACONS, MAX_LINKS, MAX_MACHINES, MAX_RECIPES, NO_RECIPE, OIL_ADVANCED, OIL_BASIC,
     OIL_HEAVY_CRACKING, OIL_LAB, OIL_LIGHT_CRACKING, OIL_LUBRICANT, OIL_SOLID_HEAVY,
     OIL_SOLID_LIGHT, OIL_SOLID_PETROLEUM,
 };
@@ -644,3 +644,77 @@ fn benchmark_proposal_throughput_262k() {
 
 
 
+/// A base at every proposal capacity at once: 1024 machines, 1024 beacons,
+/// 32 links per beacon (32768 links, the cap) and 64 recipes, the shape of a
+/// full 256x256 megabase stamp.
+fn full_capacity_base() -> CompiledGpuBase {
+    let mut builder = BaseBuilder::new(256, 256);
+    let recipes: Vec<u32> = (0..MAX_RECIPES)
+        .map(|r| builder.push_recipe(BaseRecipe::new(0.05 + 0.01 * r as f32, 1.0, 150.0 + r as f32)))
+        .collect();
+    for m in 0..MAX_MACHINES {
+        let recipe = recipes[m % recipes.len()];
+        builder.push_machine(
+            BaseMachineSpec::new(recipe, 12_500, 375.0, ((m % 64) * 4) as u16, ((m / 64) * 8) as u16)
+                .with_drain(12.5)
+                .with_modules(-1_000 * (m % 2) as i32, 2_400, 400 * (m % 3) as i32),
+        );
+    }
+    let links_per_beacon = MAX_LINKS / MAX_BEACONS;
+    for b in 0..MAX_BEACONS {
+        let (speed, power) = if b % 5 == 4 { (0, -8_000) } else { (6_000, 12_000) };
+        let machines = (0..links_per_beacon).map(|k| ((b + k * 37) % MAX_MACHINES) as u32).collect();
+        builder.push_beacon(BaseBeaconSpec::new(speed, power, machines));
+    }
+    builder.fixed_power_kw(500.0).robot_power_kw(200.0).ups_cost_ms(4.0).build().expect("full-capacity base")
+}
+
+#[test]
+fn full_capacity_base_fits_every_limit() {
+    let base = full_capacity_base();
+    assert_eq!(base.machines.len(), MAX_MACHINES);
+    assert_eq!(base.header.num_beacons as usize, MAX_BEACONS);
+    assert_eq!(base.header.num_links as usize, MAX_LINKS);
+    assert_eq!(base.header.num_recipes as usize, MAX_RECIPES);
+    assert!(base.cached_score.spm > 0.0);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn metal_matches_cpu_at_full_proposal_capacity() {
+    use crate::metal_proposals::MetalProposalEvaluator;
+
+    let base = full_capacity_base();
+    const BATCH: usize = 65_536;
+    let proposals = mixed_proposals(&base, BATCH, 0x00C0_FFEE_1024);
+    let evaluator = MetalProposalEvaluator::new(&base, BATCH).expect("Metal proposal evaluator");
+    let gpu_scores = evaluator.eval(&proposals).expect("gpu warmup");
+
+    let mut gpu_best = Duration::MAX;
+    for _ in 0..5 {
+        let start = Instant::now();
+        evaluator.eval(&proposals).expect("gpu evaluation");
+        gpu_best = gpu_best.min(start.elapsed());
+    }
+    let start = Instant::now();
+    let cpu_scores = cpu_eval_proposals(&base, &proposals);
+    let cpu_elapsed = start.elapsed();
+
+    let mut worst = 0.0f32;
+    for (index, (gpu, cpu)) in gpu_scores.iter().zip(cpu_scores.iter()).enumerate() {
+        worst = worst.max(compare_scores(&format!("full[{index}]"), gpu, cpu));
+    }
+    let rate = |d: Duration| BATCH as f64 / d.as_secs_f64() / 1e6;
+    println!(
+        "full-capacity proposals: {BATCH} on 1024 machines / 1024 beacons / {} links / {} recipes",
+        base.header.num_links, base.header.num_recipes
+    );
+    println!(
+        "  GPU {:.3} ms ({:.2} M proposals/s)  CPU single thread {:.3} ms ({:.2} M proposals/s)  worst float relative error {worst:e}",
+        gpu_best.as_secs_f64() * 1e3,
+        rate(gpu_best),
+        cpu_elapsed.as_secs_f64() * 1e3,
+        rate(cpu_elapsed)
+    );
+    assert!(gpu_best < cpu_elapsed, "GPU {gpu_best:?} should beat single-thread CPU {cpu_elapsed:?}");
+}

@@ -85,7 +85,9 @@ FoptMetalContext *fopt_metal_context_create(const char *shader_source, char **ou
             options.fastMathEnabled = NO;
 #pragma clang diagnostic pop
         }
-        options.languageVersion = MTLLanguageVersion2_0;
+        // MSL 2.3 (macOS 11, every Apple silicon Mac) for the SIMD-group
+        // reductions in eval_batch.
+        options.languageVersion = MTLLanguageVersion2_3;
 
         NSString *source = [NSString stringWithUTF8String:shader_source];
         id<MTLLibrary> library = [device newLibraryWithSource:source options:options error:&error];
@@ -157,6 +159,13 @@ uint32_t fopt_metal_max_threads_per_group(const FoptMetalContext *ctx) {
     return (uint32_t)[ctx->pipeline maxTotalThreadsPerThreadgroup];
 }
 
+uint32_t fopt_metal_static_threadgroup_memory(const FoptMetalContext *ctx) {
+    if (ctx == NULL || ctx->pipeline == nil) {
+        return 0;
+    }
+    return (uint32_t)[ctx->pipeline staticThreadgroupMemoryLength];
+}
+
 static id<MTLBuffer> fopt_new_buffer(id<MTLDevice> device, const void *bytes, size_t length) {
     // Metal rejects zero-length allocations; an empty array still needs a valid
     // buffer binding, so allocate one slot of scratch space.
@@ -174,6 +183,7 @@ int32_t fopt_metal_eval(FoptMetalContext *ctx,
                        const void *substations, size_t substations_bytes,
                        const void *roboports, size_t roboports_bytes,
                        void *scores, size_t scores_bytes,
+                       size_t scratch_bytes,
                        uint32_t threads_per_group,
                        char **out_error) {
     if (out_error != NULL) {
@@ -200,9 +210,13 @@ int32_t fopt_metal_eval(FoptMetalContext *ctx,
         id<MTLBuffer> roboport_buffer = fopt_new_buffer(ctx->device, roboports, roboports_bytes);
         id<MTLBuffer> score_buffer = [ctx->device newBufferWithLength:scores_bytes
                                                              options:MTLResourceStorageModeShared];
+        // GPU-only scratch for the per-candidate spatial index.
+        id<MTLBuffer> scratch_buffer = [ctx->device newBufferWithLength:(scratch_bytes > 0 ? scratch_bytes : 8)
+                                                               options:MTLResourceStorageModePrivate];
 
         if (candidate_buffer == nil || entity_buffer == nil || beacon_buffer == nil ||
-            substation_buffer == nil || roboport_buffer == nil || score_buffer == nil) {
+            substation_buffer == nil || roboport_buffer == nil || score_buffer == nil ||
+            scratch_buffer == nil) {
             fopt_set_error(out_error, @"failed to allocate unified memory buffers");
             [candidate_buffer release];
             [entity_buffer release];
@@ -210,6 +224,7 @@ int32_t fopt_metal_eval(FoptMetalContext *ctx,
             [substation_buffer release];
             [roboport_buffer release];
             [score_buffer release];
+            [scratch_buffer release];
             return -1;
         }
 
@@ -222,6 +237,7 @@ int32_t fopt_metal_eval(FoptMetalContext *ctx,
         [encoder setBuffer:substation_buffer offset:0 atIndex:3];
         [encoder setBuffer:roboport_buffer offset:0 atIndex:4];
         [encoder setBuffer:score_buffer offset:0 atIndex:5];
+        [encoder setBuffer:scratch_buffer offset:0 atIndex:6];
         [encoder dispatchThreadgroups:MTLSizeMake(candidate_count, 1, 1)
                 threadsPerThreadgroup:MTLSizeMake(threads_per_group, 1, 1)];
         [encoder endEncoding];
@@ -245,6 +261,7 @@ int32_t fopt_metal_eval(FoptMetalContext *ctx,
         [substation_buffer release];
         [roboport_buffer release];
         [score_buffer release];
+        [scratch_buffer release];
         return status;
     }
 }

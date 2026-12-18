@@ -30,8 +30,12 @@ const char *fopt_metal_device_name(const FoptMetalContext *ctx);
 // Largest threadgroup the pipeline accepts.
 uint32_t fopt_metal_max_threads_per_group(const FoptMetalContext *ctx);
 
+// Static threadgroup memory of the compiled pipeline in bytes.
+uint32_t fopt_metal_static_threadgroup_memory(const FoptMetalContext *ctx);
+
 // Enqueues one dispatch with `candidate_count` threadgroups of
 // `threads_per_group` threads and copies the scores back out of shared memory.
+// `scratch_bytes` of private device scratch back the kernel's spatial index.
 // Returns 0 on success, -1 on failure (with `out_error` set).
 int32_t fopt_metal_eval(FoptMetalContext *ctx,
                        uint32_t candidate_count,
@@ -41,6 +45,7 @@ int32_t fopt_metal_eval(FoptMetalContext *ctx,
                        const void *substations, size_t substations_bytes,
                        const void *roboports, size_t roboports_bytes,
                        void *scores, size_t scores_bytes,
+                       size_t scratch_bytes,
                        uint32_t threads_per_group,
                        char **out_error);
 

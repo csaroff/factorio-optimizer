@@ -54,9 +54,13 @@ pub const MAX_RECIPES: usize = 64;
 /// Machine slots the base layout can address.
 pub const MAX_MACHINES: usize = 1024;
 /// Beacon slots the base layout can address.
-pub const MAX_BEACONS: usize = 512;
+pub const MAX_BEACONS: usize = 1024;
 /// Beacon -> machine links the base layout can address.
-pub const MAX_LINKS: usize = 16_384;
+pub const MAX_LINKS: usize = 32_768;
+
+// The proposal evaluator must hold any stamp the batch evaluator can score.
+const _: () = assert!(MAX_MACHINES >= crate::types::MAX_MACHINES && MAX_BEACONS >= crate::types::MAX_BEACONS);
+const _: () = assert!(MAX_LINKS >= 32_768 && MAX_RECIPES >= 64);
 /// Entries in the exact `1/sqrt(n)` beacon table (Factorio 2.1.25 behavior).
 pub const BEACON_LOOKUP_ENTRIES: usize = 100;
 /// Fixed-point denominator for every speed / power bonus that is summed.

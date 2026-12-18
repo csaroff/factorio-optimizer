@@ -25,6 +25,7 @@ extern "C" {
     fn fopt_metal_context_destroy(context: *mut FoptMetalContext);
     fn fopt_metal_device_name(context: *const FoptMetalContext) -> *const c_char;
     fn fopt_metal_max_threads_per_group(context: *const FoptMetalContext) -> u32;
+    fn fopt_metal_static_threadgroup_memory(context: *const FoptMetalContext) -> u32;
     #[allow(clippy::too_many_arguments)]
     fn fopt_metal_eval(
         context: *mut FoptMetalContext,
@@ -41,6 +42,7 @@ extern "C" {
         roboports_bytes: usize,
         scores: *mut c_void,
         scores_bytes: usize,
+        scratch_bytes: usize,
         threads_per_group: u32,
         out_error: *mut *mut c_char,
     ) -> i32;
@@ -62,6 +64,7 @@ pub struct MetalEvaluator {
     context: *mut FoptMetalContext,
     device_name: String,
     max_threads_per_group: u32,
+    threadgroup_memory_bytes: u32,
 }
 
 impl MetalEvaluator {
@@ -78,7 +81,14 @@ impl MetalEvaluator {
             .to_string_lossy()
             .into_owned();
         let max_threads_per_group = unsafe { fopt_metal_max_threads_per_group(context) };
-        Ok(Self { context, device_name, max_threads_per_group })
+        let threadgroup_memory_bytes = unsafe { fopt_metal_static_threadgroup_memory(context) };
+        let evaluator = Self { context, device_name, max_threads_per_group, threadgroup_memory_bytes };
+        if (max_threads_per_group as usize) < THREADS_PER_CANDIDATE {
+            return Err(Error::Metal(format!(
+                "pipeline allows only {max_threads_per_group} threads per threadgroup, kernel needs {THREADS_PER_CANDIDATE}"
+            )));
+        }
+        Ok(evaluator)
     }
 
     /// Name of the Metal device, e.g. `Apple M1 Pro`.
@@ -89,6 +99,11 @@ impl MetalEvaluator {
     /// Largest threadgroup the pipeline accepts.
     pub fn max_threads_per_group(&self) -> u32 {
         self.max_threads_per_group
+    }
+
+    /// Static threadgroup memory the compiled kernel uses, in bytes.
+    pub fn threadgroup_memory_bytes(&self) -> u32 {
+        self.threadgroup_memory_bytes
     }
 
     /// Evaluates every candidate of `batch` on the GPU.
@@ -117,6 +132,7 @@ impl MetalEvaluator {
                 roboports_bytes,
                 scores.as_mut_ptr() as *mut c_void,
                 scores_bytes,
+                batch.scratch_bytes(),
                 THREADS_PER_CANDIDATE as u32,
                 &mut out_error,
             )

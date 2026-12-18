@@ -19,10 +19,11 @@ use crate::proposals::{
 };
 use crate::proposals::{FLAG_NO_DEMAND, FLAG_OIL_JAM, FLAG_OIL_LIMITED, FLAG_POWER_FLOOR};
 use crate::types::{
-    BEACON_EFFECTIVITY, BEACON_SIZE, BEACON_SUPPLY_MARGIN, BITSET_WORDS, KIND_OIL_REFINERY,
-    MAX_BEACONS, MAX_ENTITIES, MAX_HEIGHT, MAX_MACHINES, MAX_ROBOPORTS, MAX_SUBSTATIONS, MAX_WIDTH,
-    MIN_LOGISTIC_GAP_TILES, MIN_POWER_FACTOR, ROBOPORT_LOGISTIC_MARGIN, ROBOPORT_SIZE,
-    SUBSTATION_SIZE, SUBSTATION_SUPPLY_MARGIN, THREADS_PER_CANDIDATE,
+    BAND_ROWS, BAND_WORDS, BEACON_EFFECTIVITY, BEACON_SIZE, BEACON_SUPPLY_MARGIN, BINS_PER_AXIS,
+    BIN_COUNT, BIN_SHIFT, BITSET_ROW_WORDS, KIND_OIL_REFINERY, MAX_BEACONS, MAX_ENTITIES,
+    MAX_HEIGHT, MAX_MACHINES, MAX_ROBOPORTS, MAX_SUBSTATIONS, MAX_WIDTH, MIN_LOGISTIC_GAP_TILES,
+    MIN_POWER_FACTOR, ROBOPORT_LOGISTIC_MARGIN, ROBOPORT_SIZE, SIMD_GROUPS, SUBSTATION_SIZE,
+    SUBSTATION_SUPPLY_MARGIN, THREADS_PER_CANDIDATE,
 };
 
 /// The kernel body, verbatim from `shaders/eval_batch.metal`.
@@ -49,8 +50,14 @@ pub fn prelude() -> String {
     out.push_str(&format!("#define FOPT_MAX_ENTITIES {MAX_ENTITIES}\n"));
     out.push_str(&format!("#define FOPT_MAX_WIDTH {MAX_WIDTH}\n"));
     out.push_str(&format!("#define FOPT_MAX_HEIGHT {MAX_HEIGHT}\n"));
-    out.push_str(&format!("#define FOPT_BITSET_WORDS {BITSET_WORDS}\n"));
+    out.push_str(&format!("#define FOPT_BITSET_ROW_WORDS {BITSET_ROW_WORDS}\n"));
+    out.push_str(&format!("#define FOPT_BAND_ROWS {BAND_ROWS}\n"));
+    out.push_str(&format!("#define FOPT_BAND_WORDS {BAND_WORDS}\n"));
+    out.push_str(&format!("#define FOPT_BIN_SHIFT {BIN_SHIFT}\n"));
+    out.push_str(&format!("#define FOPT_BINS_PER_AXIS {BINS_PER_AXIS}\n"));
+    out.push_str(&format!("#define FOPT_BIN_COUNT {BIN_COUNT}\n"));
     out.push_str(&format!("#define FOPT_TG_SIZE {THREADS_PER_CANDIDATE}\n"));
+    out.push_str(&format!("#define FOPT_SIMD_GROUPS {SIMD_GROUPS}\n"));
     out.push_str(&format!("#define FOPT_BEACON_SIZE {BEACON_SIZE}\n"));
     out.push_str(&format!("#define FOPT_SUBSTATION_SIZE {SUBSTATION_SIZE}\n"));
     out.push_str(&format!("#define FOPT_ROBOPORT_SIZE {ROBOPORT_SIZE}\n"));
@@ -142,7 +149,7 @@ mod tests {
     #[test]
     fn source_contains_the_prelude_and_the_kernel() {
         let source = shader_source();
-        assert!(source.contains("#define FOPT_TG_SIZE 32"));
+        assert!(source.contains("#define FOPT_TG_SIZE 128"));
         assert!(source.contains("kernel void eval_batch"));
         // Every macro the kernel uses must be defined by the prelude.
         for line in KERNEL_BODY.lines() {
