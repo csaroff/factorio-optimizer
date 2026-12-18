@@ -1,9 +1,11 @@
 //! Multi-objective factory synthesis optimizer: free-form routing (Bake-off A)
 //! and structural search / ALNS / MAP-Elites / NSGA-II (Bake-off B).
 
-pub mod candidates;
+pub mod production_router;
 pub mod router;
 pub mod scenarios;
+
+pub use production_router::ProductionRouter;
 
 #[cfg(test)]
 mod tests {
@@ -48,6 +50,38 @@ mod tests {
             // Smoke-check verifier on unmodified seed.
             let g = verify_routed_layout(s, &s.base_layout, 0.0);
             assert!(g.seed_preserved);
+        }
+    }
+
+    #[test]
+    fn production_router_solves_all_12_scenarios_with_full_validity_and_throughput() {
+        use crate::router::FreeFormRouter;
+        let catalog = load_catalog();
+        let protos = proto_table_from_catalog(&catalog);
+        let recipes = RecipeIndex::from_catalog(&catalog);
+        let scenarios = build_bakeoff_a_scenarios(&catalog, &protos, &recipes);
+        let router = crate::ProductionRouter;
+
+        for sc in &scenarios {
+            let out = router.route(sc);
+            let g = verify_routed_layout(sc, &out.layout, 0.0);
+            assert!(
+                g.geometry_valid,
+                "scenario {} invalid: {:?}",
+                sc.scenario_id, g.violations
+            );
+            assert!(
+                (g.fluid_sat_pct - 100.0).abs() < 1e-6,
+                "scenario {} fluid {}%",
+                sc.scenario_id,
+                g.fluid_sat_pct
+            );
+            assert!(
+                (g.item_throughput_pct - 100.0).abs() < 1e-6,
+                "scenario {} item {}%",
+                sc.scenario_id,
+                g.item_throughput_pct
+            );
         }
     }
 }
