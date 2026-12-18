@@ -19,7 +19,6 @@ pub struct Candidate;
 mod tests {
     use super::*;
     #[test]
-    #[ignore = "archived stationary-dock v2 candidate; superseded by through-rail contract (see bakeoff-b-v2-track1-stationary)"]
     fn a_cold_start_finds_a_stampable_tradeoff() {
         let catalog = factorio_data::Catalog::load(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/catalog.json"),
@@ -39,6 +38,18 @@ mod tests {
         let results = Candidate.synthesize(&ctx);
         assert!(!results.is_empty());
         for c in results {
+            // An occupied west station must leave an uninterrupted path to the east copy.
+            let positions = |name: &str| {
+                c.layout.ids().filter(|&id| protos.get(c.layout.proto(id)).name == name)
+                    .map(|id| c.layout.pos(id)).collect::<Vec<_>>()
+            };
+            let rails = positions("straight-rail");
+            let stops = positions("train-stop");
+            assert!(!stops.is_empty());
+            for (_, y) in stops {
+                assert!((0..c.layout.width).step_by(2).all(|x| rails.contains(&(x, y - 8))));
+                assert!(!rails.contains(&(0, y - 2)));
+            }
             // Re-import through the independent verifier, including its four-copy fluid checks.
             let g = verify_and_evaluate_factory(
                 &c.label,
@@ -90,6 +101,23 @@ struct Model {
 }
 
 impl Model {
+    // Do not let swaps spend the commissioning reserve. Wall and furnace
+    // production compete for bricks while the two science buffers fill.
+    fn requirement(&self, i: usize, d: Design) -> (f64, f64) {
+        let j = &self.jobs[i];
+        if i == self.cable {
+            return (j.work - self.jobs[self.green].work * 3. / 2.48, d.margin);
+        }
+        let reserve = match j.name.as_str() {
+            LAB => 1.,
+            "stone-brick" => 1.17,
+            "production-science-pack" | "military-science-pack" => 1.025,
+            name if name.ends_with("-science-pack") => 1.012,
+            _ => d.margin,
+        };
+        (j.work, reserve)
+    }
+
     fn new(ctx: &SynthContext) -> Self {
         let recipes = &ctx.recipes.recipes;
         let mut jobs = Vec::new();
@@ -240,7 +268,8 @@ struct Design {
     heavy: i32,
     light: i32,
     train: i32,
-    port_rows: i32,
+    slim: i32,
+    apron: bool,
     direct: i32,
     speed: f64,
     fill: f64,
@@ -250,7 +279,7 @@ struct Design {
 
 impl<'a> Board<'a> {
     fn new(ctx: &'a SynthContext<'a>, m: &'a Model, d: Design) -> Self {
-        let h = 30 + d.bands * 12;
+        let h = 58 + d.bands * 12;
         Self {
             ctx,
             m,
@@ -379,7 +408,7 @@ impl<'a> Board<'a> {
     // feeders let a continuous speed row straddle *both* input trunks.
     fn refinery(&mut self, d: Design) -> Option<()> {
         let w = d.w;
-        let h = 7 + 5 * d.refs;
+        let h = 6 + 5 * d.refs;
         let l = h + 2 + 3 * d.heavy;
         let g = l + 2 + 3 * d.light;
         if g + 8 > w {
@@ -387,7 +416,7 @@ impl<'a> Board<'a> {
         }
         self.row(0, w - 1, 0)?;
         self.row(0, w - 1, 2)?;
-        for x in (7..h).step_by(5) {
+        for x in (6..h).step_by(5) {
             self.process(OIL, x, 8, SOUTH)?;
             self.jump(x + 1, 1, 7)?;
             self.jump(x + 3, 3, 7)?;
@@ -397,8 +426,8 @@ impl<'a> Board<'a> {
         }
         // Branch the three fractions at successively greater depths.
         self.row(0, h, 14)?;
-        self.row(9, l, 16)?;
-        self.row(7, g, 18)?;
+        self.row(8, l, 16)?;
+        self.row(6, g, 18)?;
         for (start, end, job, out) in [(h, l, HEAVY, 15), (l, g, LIGHT, 17)] {
             self.rise(start, 4, out - 2)?;
             self.row(start + 1, end - 2, 4)?;
@@ -418,7 +447,7 @@ impl<'a> Board<'a> {
         self.process("sulfuric-acid", g + 4, 10, NORTH)?;
         self.rise(g + 6, 13, 19)?;
         self.process("lubricant", 0, 15, NORTH)?;
-        self.row(0, 5, 18)?;
+        self.row(0, 4, 18)?;
         // Power holes are selected before filling the remaining contiguous
         // runs with beacons. Cracking can receive a second bank from below.
         let mut prev = -5;
@@ -449,26 +478,50 @@ impl<'a> Board<'a> {
         Some(())
     }
 
-    fn station(&mut self, x: i32, y: i32) -> Option<()> {
-        for i in (0..24).step_by(2) {
-            self.put("straight-rail", x + i, y, EAST)?;
+    // The whole corridor is reserved before production placement. The two
+    // curved junctions overlap the uninterrupted main track on the rail layer.
+    fn station(&mut self, main: i32, metals: bool, extra: bool) -> Option<()> {
+        let split = 2 * ((self.layout.width - 64) / 4);
+        let y = main + 6;
+        for x in (0..self.layout.width).step_by(2) {
+            self.put("straight-rail", x, main, EAST)?;
         }
-        let stop = self.put("train-stop", x + 22, y + 2, EAST)?;
-        self.layout.logistics_mut(stop).station = Some("Materials".into());
-        // Independent filtered unloaders on both sides of both vans. A single
-        // unloading point cannot serve even the copper demand of a fast stamp.
-        for (dx, items) in [
-            (3, [2, 1, 0, 0, 4, 3, 1, 0, 0, 4]),
-            (10, [4, 0, 0, 1, 2, 5, 0, 1, 1, 3]),
+        for dx in (20..=44).step_by(2) {
+            self.put("straight-rail", split + dx, y, EAST)?;
+        }
+        let p = self.ctx.protos;
+        for (dx, dy, dir) in [
+            (1, 0, 6), (8, 2, 6), (12, 4, 6), (15, 6, 14),
+            (45, 6, 4), (52, 4, 4), (56, 2, 4), (59, 0, 12),
         ] {
+            let rail = if dy == 0 || dy == 6 { "curved-rail-a" } else { "half-diagonal-rail" };
+            self.layout.insert(p, EntitySpec::new(p.id(rail)?, split + dx, main + dy, dir)).ok()?;
+        }
+        for (dx, row, chain) in [
+            (-1, main, true), (20, main, false), (44, main, true),
+            (65, main, false), (21, y, false), (44, y, true),
+        ] {
+            let n = if chain { "rail-chain-signal" } else { "rail-signal" };
+            self.put(n, split + dx, row + 2, WEST)?;
+        }
+        let x = split + 20;
+        let stop = self.put("train-stop", x + 22, y + 2, EAST)?;
+        self.layout.logistics_mut(stop).station = Some(if metals { "Metals" } else { "Materials" }.into());
+
+        // Each unique item costs an equal share of a wagon's ten depot
+        // loaders. Keep copper and iron pure to saturate both loading banks.
+        let vans = if metals {
+            [[1; 10], [0; 10]]
+        } else {
+            [if extra { [4, 4, 4, 1, 1, 4, 4, 4, 1, 1] } else { [4; 10] }, [2, 3, 2, 3, 5, 3, 2, 3, 2, 3]]
+        };
+        for (dx, items) in [3, 10].into_iter().zip(vans) {
             let wagon = self.put("cargo-wagon", x + dx, y, EAST)?;
             for (i, k) in items.into_iter().enumerate() {
                 let name = EXTERNAL_SOLID_INPUTS[k];
                 if !items[..i].contains(&k) {
-                    self.layout
-                        .logistics_mut(wagon)
-                        .cargo
-                        .push((name.into(), 100));
+                    let weight = [100, if metals { 100 } else { 30 }, 54, 100, 100, 16][k];
+                    self.layout.logistics_mut(wagon).cargo.push((name.into(), weight));
                 }
                 let px = x + dx + (i % 5) as i32;
                 let (ay, cy, dir) = if i < 5 {
@@ -479,7 +532,7 @@ impl<'a> Board<'a> {
                 let a = self.put(ARM, px, ay, dir)?;
                 self.layout.logistics_mut(a).filters.push(name.into());
                 let out = self.put(OUT, px, cy, NORTH)?;
-                self.layout.logistics_mut(out).bar = Some(3);
+                self.layout.logistics_mut(out).bar = Some(if k == 5 { 1 } else if metals { 4 } else { 9 });
                 self.imports.push((name.to_string(), px, cy));
             }
         }
@@ -490,38 +543,41 @@ impl<'a> Board<'a> {
     // alleys are shared with the substation grid, never with another stamp.
     fn lattice(&mut self, d: Design, rng: &mut Rng8) -> Option<()> {
         let w = d.w;
-        let end = 30 + 4 * d.port_rows;
-        let mut right = 24;
-        let mut poles = vec![6, 20];
-        while right + 4 <= w - 23 {
-            if right - poles.last().copied()? >= 14 {
-                poles.push(right);
-                right += 2;
-            }
-            if right + 4 > w - 23 {
-                break;
-            }
-            for i in 0..d.port_rows {
-                let id = self.put("roboport", right, 30 + 4 * i, NORTH)?;
-                self.layout.logistics_mut(id).robots = 40;
+        let north = if d.train == 1 { 54 } else { 42 };
+        self.station(north, true, false)?;
+        let south = 68 + 12 * (d.bands - 3);
+        self.station(south, false, true)?;
+        let mid = w / 2;
+        let left = 24;
+        let right = w - left;
+        let poles = [6, left - 3, mid - 1, right + 1, w - 8];
+
+        // Split the charging field around a short central production aisle.
+        for x in [left, left + 4, right - 8, right - 4] {
+            for i in 0..3*(d.bands-1) {
+                if i / 3 == d.slim && (x == left + 4 || x == right - 8) { continue; }
+                let y = 30 + 4 * i + if 30 + 4*i >= north { 10 } else { 0 };
+                let id = self.put("roboport", x, y, NORTH)?;
+                self.layout.logistics_mut(id).robots = 54;
                 self.ports += 1;
             }
-            right += 4;
         }
-        let mut last = *poles.last()?;
-        while w - last > 10 {
-            last = (last + 15).min(w - 5);
-            poles.push(last);
-        }
-        for index in 0..=d.bands {
-            let y = 27 + index * 12;
-            if y != 27 {
-                for &x in &poles {
-                    self.pole(x, y)?;
-                }
+        // Two bays between the rails, beside the locomotives.
+        for y in [north, south] {
+            for dx in [36, 40] {
+                let id = self.put("roboport", 2*((w-64)/4) + dx, y + 2, NORTH)?;
+                self.layout.logistics_mut(id).robots = 54;
+                self.ports += 1;
             }
-            let mut x = 2 + d.phase;
-            while x + 3 <= w - 2 {
+        }
+        for y in [27, north + 10, south + 10, south + 22].into_iter().chain(
+            (1..d.bands).map(|b| if 27+12*b < north { 27+12*b } else { 40+12*b })
+        ) {
+            if y != 27 { for &x in &poles {
+                self.pole(x, y)?;
+            } }
+            let mut x = if y==27 { d.phase } else { 0 };
+            while x + 3 <= w {
                 if !self.clear(x, y, 3, 3) {
                     x += 1;
                     continue;
@@ -554,7 +610,7 @@ impl<'a> Board<'a> {
             low.push(s);
             x += 3;
         }
-        let acid = 7 + 5 * d.refs + 2 + 3 * d.heavy + 2 + 3 * d.light + 6;
+        let acid = 6 + 5 * d.refs + 2 + 3 * d.heavy + 2 + 3 * d.light + 6;
         let mut upper = f64::INFINITY;
         let mut available = vec![0.; self.m.jobs.len()];
         for s in &self.fixed {
@@ -567,9 +623,8 @@ impl<'a> Board<'a> {
                 upper = upper.min(v / self.m.jobs[i].work);
             }
         }
-        let estimate = (d.w as f64 * ((d.bands - 1) * 2) as f64 / 3.
-            - (right - 24) as f64 * (d.port_rows - 3).max(0) as f64 / 4.5)
-            * (0.45 + 0.68 * d.speed * d.fill.sqrt());
+        let estimate = (d.w * 2 * d.bands - (d.bands-1)*32) as f64 / 3.
+            * (0.42 + 0.64 * d.speed * d.fill.sqrt());
         let target = upper.min(estimate * 1.06) * d.margin;
         let mut index = 0;
         for name in [
@@ -620,29 +675,36 @@ impl<'a> Board<'a> {
         }
         self.free.extend_from_slice(&low[index..]);
 
-        let mut want = d.direct;
-        for b in 0..d.bands {
-            let y = 30 + b * 12;
-            if b == d.train {
-                self.station(0, y + 4)?;
-                self.station(w - 24, y + 4)?;
-                continue;
+        if d.apron {
+            for y in [north, south] {
+                for x in [1, 4, 7, w-10, w-7, w-4] {
+                    let mut s = Socket::new(x,y+7,-1);
+                    s.bonus = self.bonus(s.x, s.y, 3);
+                    self.free.push(s);
+                }
             }
+        }
+        let mut want = d.direct;
+        let first = (north-30)/12;
+        for b in [first, first-1, 4 - 2*first].into_iter().chain(3..d.bands) {
+            let y = if 30 + 12*b < north { 30+12*b } else if b == d.bands - 1 { south + 13 } else { 43+12*b };
             let east = (right + 23).min(w - 1);
             let mut regions = vec![(1, east)];
-            if y < end {
-                regions = vec![(1, 24), (right, east)];
+            if b < d.bands - 1 {
+                let bank = if b == d.slim { 4 } else { 8 };
+                regions = vec![(1, left), (right, east), (left + bank, right - bank)];
             }
+            if regions.len() == 3 { regions.rotate_right(1); }
             for (lo, hi) in regions {
                 let mut x = lo;
                 // Reserve one tile between neighboring process columns for
                 // paired cable -> circuit arms. Rank the two possible directions.
-                let n = if (b - d.train).abs() == 1 {
-                    want.min((hi - lo) / 7)
+                let n = if b <= 2 {
+                    want.min((hi - lo) / 7).min(if b==first && hi==left { 1 } else { 2 })
                 } else {
                     0
                 };
-                let begin = lo + 3 * ((hi - lo - 7 * n) / 6);
+                let begin = lo + if hi == left { 3 * ((hi - lo - 7 * n) / 3) } else { 0 };
                 while x + 3 <= hi {
                     if x == begin && n > 0 {
                         for _ in 0..n {
@@ -680,7 +742,7 @@ impl<'a> Board<'a> {
     // A wirelength pass restricted to isorate swaps: moving a recipe between
     // equivalent fields cannot undo the coverage / machine-count solution.
     // Rebuild the nearest-provider graph periodically to let clusters split.
-    fn localize(&mut self, rng: &mut Rng8) {
+    fn localize(&mut self, rng: &mut Rng8, target: f64, d: Design) {
         let m = self.m;
         let mut nodes = self.free.clone();
         let n = nodes.len();
@@ -692,15 +754,19 @@ impl<'a> Board<'a> {
         let mut sources = std::collections::HashMap::<&str, Vec<usize>>::new();
         let mut positions = Vec::new();
         let mut perm: Vec<_> = (0..n).collect();
-        let mut classes = std::collections::BTreeMap::<i32, Vec<usize>>::new();
+        let mut slack = vec![0.; m.jobs.len()];
+        for i in 0..n {
+            let s = nodes[i];
+            if s.job != VACANT {
+                slack[s.job] += s.speed(m);
+            }
+        }
+        for (i, v) in slack.iter_mut().enumerate() {
+            let (work, reserve) = m.requirement(i, d);
+            *v = (*v - target * work * reserve).max(0.);
+        }
         for (i, s) in nodes.iter().enumerate() {
             positions.push(((s.x + 1) as f32, s.chest() as f32));
-            if i < n {
-                classes
-                    .entry((s.bonus * 1e4).round() as i32)
-                    .or_default()
-                    .push(i);
-            }
             if s.job != VACANT && !(s.direct && s.job == m.cable) {
                 sources.entry(&m.jobs[s.job].name).or_default().push(i);
             }
@@ -709,14 +775,10 @@ impl<'a> Board<'a> {
             sources.entry(name).or_default().push(positions.len());
             positions.push((*x as f32, *y as f32));
         }
-        let classes: Vec<_> = classes.values().filter(|v| v.len() >= 2).collect();
-        if classes.is_empty() {
-            return;
-        }
         let dist =
             |(x, y): (f32, f32), (u, v): (f32, f32)| ((x - u) * (x - u) + (y - v) * (y - v)).sqrt();
         let mut graph = vec![Vec::<(usize, f32)>::new(); nodes.len()];
-        for round in 0..5 {
+        for round in 0..9 {
             for v in &mut graph {
                 v.clear();
             }
@@ -742,11 +804,17 @@ impl<'a> Board<'a> {
                     }
                 }
             }
-            for _ in 0..n * 7 {
-                let v = classes[rng.gen_range(0..classes.len())];
-                let i = v[rng.gen_range(0..v.len())];
-                let j = v[rng.gen_range(0..v.len())];
-                if nodes[i].job == nodes[j].job {
+            for _ in 0..n * 20 {
+                let i = rng.gen_range(0..n);
+                let j = rng.gen_range(0..n);
+                let a = nodes[i].job;
+                let b = nodes[j].job;
+                if a == b {
+                    continue;
+                }
+                let gain = nodes[perm[j]].bonus - nodes[perm[i]].bonus;
+                if (a != VACANT && slack[a] + gain < -1e-6)
+                    || (b != VACANT && slack[b] - gain < -1e-6) {
                     continue;
                 }
                 let delta = |a: usize, b: usize| {
@@ -759,7 +827,9 @@ impl<'a> Board<'a> {
                         })
                         .sum::<f32>()
                 };
-                if delta(i, j) + delta(j, i) <= (4 - round) as f32 * rng.gen::<f32>() * 2. {
+                if delta(i, j) + delta(j, i) <= (8 - round) as f32 * rng.gen::<f32>() * 1.4 {
+                    if a != VACANT { slack[a] += gain; }
+                    if b != VACANT { slack[b] -= gain; }
                     positions.swap(i, j);
                     perm.swap(i, j);
                 }
@@ -770,6 +840,7 @@ impl<'a> Board<'a> {
             s.x = dest.x;
             s.y = dest.y;
             s.side = dest.side;
+            s.bonus = dest.bonus;
         }
     }
 
@@ -796,6 +867,9 @@ impl<'a> Board<'a> {
             .map(|&(a, b)| b.speed(m).min(a.speed(m) / ratio))
             .sum();
         hi = hi.min(pairs / m.jobs[m.green].work / d.margin);
+        // Two copies draw from each depot. Leave room for the empty train
+        // to clear the depot and its loaded successor to brake into the siding.
+        hi = hi.min(if d.bands == 5 { 169. } else { 161. });
         if hi < self.ctx.min_spm {
             return None;
         }
@@ -822,18 +896,7 @@ impl<'a> Board<'a> {
             let mut ok = true;
             for &i in &jobs {
                 let j = &m.jobs[i];
-                let work = if i == m.cable {
-                    j.work - m.jobs[m.green].work * ratio
-                } else {
-                    j.work
-                };
-                let reserve = if i == m.lab {
-                    1.
-                } else if j.name.ends_with("-science-pack") {
-                    1.01
-                } else {
-                    d.margin
-                };
+                let (work, reserve) = m.requirement(i, d);
                 let mut need = target * work * reserve;
                 // Avoid relying on a mixed inventory arm doing a full stack
                 // on every swing, especially for brick/steel/circuit batches.
@@ -901,7 +964,7 @@ impl<'a> Board<'a> {
             }
         }
         self.free = best?;
-        if lo < self.ctx.min_spm || lo > self.ports as f64 * 4.1 {
+        if lo < self.ctx.min_spm || lo > self.ports as f64 * 4.9 {
             return None;
         }
         Some(lo)
@@ -934,9 +997,10 @@ impl<'a> Board<'a> {
                     continue;
                 }
                 let amount = if s.job == self.m.lab {
-                    8
+                    4
                 } else {
-                    (rate * q * 19.).max(batch * 3.).max(8.).ceil() as u32
+                    let seconds = if matches!(item.as_str(), "stone" | "stone-brick" | "steel-plate" | "stone-wall" | "electric-furnace" | "piercing-rounds-magazine") { 19. } else { 12. };
+                    (rate * q * seconds).max(batch * 2.).max(6.).ceil() as u32
                 };
                 if let Some(t) = req.iter_mut().find(|t| t.0 == *item) {
                     t.1 += amount;
@@ -1011,25 +1075,26 @@ fn search(ctx: &SynthContext, m: &Model, t: Instant, seed: u64) -> Vec<Elite> {
     // time for descheduled workers, their last LP solves and the archive merge.
     let cutoff = (ctx.budget_secs * 0.94 - 0.05).max(0.);
     while t.elapsed().as_secs_f64() < cutoff {
-        let bands = rng.gen_range(4..=6);
-        let speed = [1., 1., 1., 1., 0.97, 0.89, 0.72][rng.gen_range(0..7)];
-        let refs = ((bands + rng.gen_range(0..=2)) as f64 * (0.48 + 0.52 * speed)).round() as i32;
+        let bands = if rng.gen_bool(0.8) { 4 } else { 5 };
+        let speed = [1., 1., 1., 1., 0.97, 0.92][rng.gen_range(0..6)];
+        let refs = 6;
         let heavy = (refs + 2) / 3;
         let light = refs;
-        let w = (7 + refs * 5 + heavy * 3 + light * 3 + 12 + rng.gen_range(0..=10)).max(74);
+        let w = [74,74,72,72,76][rng.gen_range(0..5)];
         let d = Design {
             w: w + (w % 2),
             bands,
             refs,
             heavy,
             light,
-            train: rng.gen_range(0..=1),
-            port_rows: 3 * (bands - 2),
-            direct: ((refs as f64 * 0.8) / (0.4 + speed * 0.6)).ceil() as i32,
+            train: if bands == 5 { 0 } else { 1 },
+            slim: rng.gen_range(0..=bands),
+            apron: rng.gen_bool(0.5),
+            direct: bands+1,
             speed,
             fill: rng.gen_range(0.96..=1.),
-            phase: rng.gen_range(0..=1),
-            margin: 1.11,
+            phase: rng.gen_range(0..=2),
+            margin: rng.gen_range(1.05..=1.10),
         };
         let mut b = Board::new(ctx, m, d);
         attempts += 1;
@@ -1042,13 +1107,14 @@ fn search(ctx: &SynthContext, m: &Model, t: Instant, seed: u64) -> Vec<Elite> {
         let Some(target) = b.assign(d, &mut rng) else {
             continue;
         };
-        b.localize(&mut rng);
+        b.localize(&mut rng, target, d);
         let Some(layout) = b.finish(target) else {
             continue;
         };
         let label = format!(
-            "r{}-{}x{}-s{}-{}-{}",
-            d.refs,
+            "{}{}{}-{}x{}-s{}-{}-{}",
+            d.train, if d.apron { "a" } else { "b" },
+            d.slim,
             d.w,
             layout.height,
             (d.speed * 100.) as i32,
@@ -1066,7 +1132,8 @@ fn search(ctx: &SynthContext, m: &Model, t: Instant, seed: u64) -> Vec<Elite> {
             ctx.recipes,
             ctx.min_spm,
         );
-        if !g.valid || g.bot_charging_utilization > 0.39 || g.effective_spm > target * 1.05 {
+
+        if !g.valid || g.bot_charging_utilization > 0.43 || g.effective_spm > target * 1.01 {
             continue;
         }
         retain(
@@ -1085,7 +1152,7 @@ impl FreeFormSynthesizer for Candidate {
         "astra_xhigh"
     }
     fn approach(&self) -> &'static str {
-        "Unit-flow sizing, folded oil manifolds, paired requester banks and isorate placement swaps with direct cable insertion"
+        "Twin bypass yards, unit-flow sizing, folded oil, direct circuits and shared-request placement"
     }
     fn synthesize(&self, ctx: &SynthContext<'_>) -> Vec<SynthCandidate> {
         let start = Instant::now();
