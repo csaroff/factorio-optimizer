@@ -1016,6 +1016,48 @@ def test_dead_end_eastbound_train_stop_fails_closed():
     assert res["setup"]["external_train"]["automatic_trains_spawned"] == 0
 
 
+def test_rotated_fluid_assembler_preserves_blueprint_direction():
+    bp = {
+        "blueprint": {
+            "entities": [
+                {"entity_number": 1, "name": "substation", "position": {"x": 8, "y": 8}},
+                {
+                    "entity_number": 2,
+                    "name": "assembling-machine-3",
+                    "position": {"x": 8.5, "y": 5.5},
+                    "direction": 8,
+                    "recipe": "electric-engine-unit",
+                },
+            ]
+        }
+    }
+    out = run_control_lua(
+        {
+            "mode": "measure",
+            "blueprint": bp,
+            "config": {
+                "grid": [1, 1],
+                "stamp_width": 16,
+                "stamp_height": 16,
+                "warmup_ticks": 5,
+                "measure_ticks": 5,
+            },
+            "result_filename": "res.json",
+        },
+        ticks=15,
+        extra_lua_after="""
+local am_dir = nil
+for _, e in ipairs(MOCK_ALL_ENTITIES()) do
+  if e.valid and e.name == "assembling-machine-3" then
+    am_dir = e.direction
+  end
+end
+MOCK_EXTRA_OUTPUT = { am_dir = am_dir }
+""",
+    )
+    assert out["extra"]["am_dir"] == 8
+
+
 # ---------------------------------------------------------------------------
 # 4. Safe infinity pipes: only external whole-grid water/crude unlinked input sockets
 # ---------------------------------------------------------------------------

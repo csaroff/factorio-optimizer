@@ -141,16 +141,26 @@ fn build_routed_baseline(catalog: &Catalog, protos: &ProtoTable, recipes: &Recip
         .insert(protos, EntitySpec::new(pid_stop, sx, ry + 2, EAST))
         .expect("place train-stop");
     seed.logistics_mut(stop).station = Some("Nauvis imports".into());
-    for (dx, items) in [
-        (12, &["iron-plate", "copper-plate", "steel-plate"][..]),
-        (19, &["coal", "stone", "space-science-pack"][..]),
+    for (dx, items, arms) in [
+        (
+            12,
+            &[("iron-plate", 70u32), ("copper-plate", 100), ("steel-plate", 20)][..],
+            &["iron-plate", "iron-plate", "copper-plate", "copper-plate", "steel-plate"][..],
+        ),
+        (
+            19,
+            &[("coal", 100u32), ("stone", 100), ("space-science-pack", 100)][..],
+            &["coal", "stone", "space-science-pack"][..],
+        ),
     ] {
         let w = seed
             .insert(protos, EntitySpec::new(pid_wagon, sx - dx, ry, EAST))
             .expect("place cargo-wagon");
-        for (i, &item) in items.iter().enumerate() {
-            seed.logistics_mut(w).cargo.push((item.into(), 100));
-            let px = sx - dx + 1 + i as i32;
+        for &(item, weight) in items {
+            seed.logistics_mut(w).cargo.push((item.into(), weight));
+        }
+        for (i, &item) in arms.iter().enumerate() {
+            let px = sx - dx + i as i32;
             let arm = seed
                 .insert(protos, EntitySpec::new(pid_arm, px, ry - 1, 8))
                 .expect("place wagon unload arm");

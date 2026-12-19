@@ -261,9 +261,40 @@ pub(super) fn check_train_throughput(
         }
     }
 
+    // Detect direct-through stops sitting directly on an unbroken mainline row:
+    // in a 2x2 tiled grid, k direct stops on one mainline block each other serially
+    // (~1 / (2*k) duty cycle), whereas pull-off sidings bypass at full speed (1.0).
+    let mut rails: HashSet<(i32, i32)> = HashSet::new();
+    let mut direct_stops_by_row: HashMap<i32, usize> = HashMap::new();
+    for id in layout.ids() {
+        let name = protos.get(layout.proto(id)).name.as_str();
+        if name == "straight-rail" && layout.dir(id) == 4 {
+            rails.insert(layout.pos(id));
+        }
+    }
+    let has_full_row = |row_y: i32| -> bool {
+        (0..layout.width).step_by(2).all(|rx| rails.contains(&(rx, row_y)))
+    };
+    for id in layout.ids() {
+        if protos.get(layout.proto(id)).name == "train-stop" && layout.dir(id) == 4 {
+            let (_, sy) = layout.pos(id);
+            let ry = sy - 2;
+            if has_full_row(ry) {
+                *direct_stops_by_row.entry(ry).or_default() += 1;
+            }
+        }
+    }
+
     // Sum per-stamp sustainable supply across all stamped wagons.
     let mut supply_cap_ips: BTreeMap<String, f64> = BTreeMap::new();
     for (wid, _) in wagons {
+        let (_, wy) = layout.pos(wid);
+        let direct_k = direct_stops_by_row.get(&wy).copied().unwrap_or(0);
+        let mainline_duty = if direct_k > 0 {
+            1.0 / (2.0 * direct_k as f64)
+        } else {
+            1.0
+        };
         let alloc = allocate_wagon_slots(&layout.logistics(wid).cargo);
         let n_items = alloc.len().max(1);
         for (idx, (item, slots)) in alloc.iter().enumerate() {
@@ -282,7 +313,7 @@ pub(super) fn check_train_throughput(
                 .copied()
                 .unwrap_or(0.0);
             let cap_swap = if unload_ips > 1e-9 {
-                cargo_items / (cargo_items / unload_ips + STATION_SWAP_SECS)
+                mainline_duty * cargo_items / (cargo_items / unload_ips + STATION_SWAP_SECS)
             } else {
                 0.0
             };
