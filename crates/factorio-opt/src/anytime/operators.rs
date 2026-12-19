@@ -57,7 +57,8 @@ pub fn required_recipes(ctx: &Ctx<'_>) -> Vec<String> {
     out.into_iter().collect()
 }
 
-/// Analytical LP on an idealized (all-powered) layout: per-recipe utilization and SPM.
+/// Analytical LP on an idealized (all-powered) layout: capacity-weighted per-recipe
+/// utilization (`sum(rate) / sum(capacity)`) across heterogeneous beacon groups and SPM.
 pub fn lp_report(layout: &Layout, ctx: &Ctx<'_>) -> Option<(f64, BTreeMap<String, (f64, bool)>)> {
     let mut powered = ctx.protos.clone();
     for p in &mut powered.entities {
@@ -67,7 +68,17 @@ pub fn lp_report(layout: &Layout, ctx: &Ctx<'_>) -> Option<(f64, BTreeMap<String
     crate::synth::stamp_recipe_fluids(&mut clean, ctx.protos, ctx.recipes);
     let rep = evaluate_layout(&clean, &powered, ctx.catalog, ctx.recipes, &LayoutEvalConfig::default()).ok()?;
     let a = rep.analytical;
-    let util = a.flow.groups.iter().map(|g| (g.recipe.clone(), (g.utilization, g.binding))).collect();
+    let mut acc: BTreeMap<String, (f64, f64, bool)> = BTreeMap::new();
+    for g in &a.flow.groups {
+        let e = acc.entry(g.recipe.clone()).or_insert((0.0, 0.0, false));
+        e.0 += g.rate_crafts_per_s;
+        e.1 += g.capacity_crafts_per_s;
+        e.2 |= g.binding;
+    }
+    let util = acc
+        .into_iter()
+        .map(|(r, (rate, cap, bind))| (r, (if cap > 1e-12 { (rate / cap).clamp(0.0, 1.0) } else { 0.0 }, bind)))
+        .collect();
     Some((a.spm, util))
 }
 
@@ -182,13 +193,16 @@ fn recipe_homes(ctx: &Ctx<'_>, g: &FactoryGenome, rng: &mut ChaCha8Rng) -> BTree
 pub fn default_station(ctx: &Ctx<'_>, track_idx: usize, x: i32, kind: StationKind) -> StationGene {
     let _ = ctx;
     let c = |i: &str, w| CargoGene { item: i.into(), weight: w };
-    let arms = if kind == StationKind::PullOffSiding { (8, 5) } else { (5, 4) };
+    let arms = if kind == StationKind::PullOffSiding { (9, 8) } else { (5, 4) };
     StationGene {
         track_idx,
         x,
         kind,
-        w1_cargo: vec![c("iron-plate", 90), c("copper-plate", 100)],
-        w2_cargo: vec![c("stone", 60), c("coal", 50), c("steel-plate", 30), c("space-science-pack", 16)],
+        // Balanced against 7-science prod2 stack consumption over a ~40s live depot loop:
+        // stone (stack 50), coal (stack 50), steel-plate (stack 100, heavy for rails/furnaces/LDS),
+        // and space-science-pack (stack 200, needs only 1-2 slots per train).
+        w1_cargo: vec![c("iron-plate", 85), c("copper-plate", 100)],
+        w2_cargo: vec![c("stone", 100), c("coal", 75), c("steel-plate", 95), c("space-science-pack", 16)],
         arms,
     }
 }
@@ -216,9 +230,9 @@ pub fn split_stations(
         track_idx: track1,
         x: x1,
         kind: kind1,
-        w1_cargo: vec![c("stone", 60), c("coal", 50)],
-        w2_cargo: vec![c("steel-plate", 40), c("space-science-pack", 16)],
-        arms: if kind1 == StationKind::PullOffSiding { (6, 4) } else { (5, 4) },
+        w1_cargo: vec![c("stone", 100), c("coal", 75)],
+        w2_cargo: vec![c("steel-plate", 100), c("space-science-pack", 16)],
+        arms: if kind1 == StationKind::PullOffSiding { (6, 6) } else { (5, 4) },
     };
     (s0, s1)
 }
@@ -361,11 +375,26 @@ pub fn mutate(
             }
         }
         "prune_surplus" => {
-            // Drop a machine of the least-utilized recipe that has >1 machine.
-            let mut cands: Vec<(f64, String)> = util.map(|u| u.iter().map(|(r, (x, _))| (*x, r.clone())).collect()).unwrap_or_default();
-            cands.sort_by(|a, b| a.0.total_cmp(&b.0));
+            // Prefer trimming grossly over-built science pack assemblers first, and protect
+            // shared intermediate/oil headroom (never prune HEADROOM_RECIPES above 0.78 util).
+            let mut cands: Vec<(f64, String)> = util
+                .map(|u| {
+                    u.iter()
+                        .filter(|(r, (x, _))| {
+                            let is_shared = HEADROOM_RECIPES.contains(&r.as_str());
+                            *x < if is_shared { 0.78 } else { 0.88 }
+                        })
+                        .map(|(r, (x, _))| (*x, r.clone()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            cands.sort_by(|a, b| {
+                let pa = PRODUCED_SCIENCE_PACKS.contains(&a.1.as_str());
+                let pb = PRODUCED_SCIENCE_PACKS.contains(&b.1.as_str());
+                pb.cmp(&pa).then(a.0.total_cmp(&b.0))
+            });
             for (_, r) in cands.into_iter().take(4) {
-                if g.machine_count(Some(&r)) > 1 && rng.gen_bool(0.7) {
+                if g.machine_count(Some(&r)) > 1 && rng.gen_bool(0.75) {
                     if let Some(i) = g.machines.iter().rposition(|m| m.recipe.as_deref() == Some(r.as_str())) {
                         g.machines.remove(i);
                         break;
@@ -386,9 +415,9 @@ pub fn mutate(
                     let (x, y, modules) = near.choose(rng).map(|m| (m.x, m.y, m.modules)).unwrap_or((g.width / 2, g.height / 2, ModuleChoice::Speed));
                     g.machines.push(MachineGene { x: x + rng.gen_range(-6..=6), y: y + rng.gen_range(-6..=6), dir: 0, recipe: Some(r.to_owned()), modules, dock: [0, 8][rng.gen_range(0..2)] });
                 }
-                // Trim grossly over-built science pack assemblers that hoard circuits.
+                // Trim over-built science pack assemblers that hoard circuits during warmup.
                 for &pk in PRODUCED_SCIENCE_PACKS {
-                    if u.get(pk).map_or(false, |(x, _)| *x < 0.60) {
+                    if u.get(pk).map_or(false, |(x, _)| *x < 0.72) {
                         let cnt = g.machines.iter().filter(|m| m.recipe.as_deref() == Some(pk)).count();
                         if cnt > 1 {
                             if let Some(idx) = g.machines.iter().rposition(|m| m.recipe.as_deref() == Some(pk)) {
@@ -574,7 +603,7 @@ pub fn mutate(
                     let all: Vec<&mut CargoGene> = s.w1_cargo.iter_mut().chain(s.w2_cargo.iter_mut()).collect();
                     let n = all.len();
                     let c = all.into_iter().nth(rng.gen_range(0..n)).unwrap();
-                    c.weight = (c.weight as i32 + rng.gen_range(-30..=30)).clamp(16, 100) as u32;
+                    c.weight = (c.weight as i32 + rng.gen_range(-25..=25)).clamp(16, 100) as u32;
                 }
                 1 => {
                     // Move one cargo item between wagons.

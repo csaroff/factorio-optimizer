@@ -5,7 +5,7 @@ use std::collections::{BinaryHeap, HashMap};
 
 use crate::router::{
     inserter_throughput_ips, underground_belt_max_dist, FreeFormRouter, RoutingOutput,
-    RoutingProblem, UNDERGROUND_OUTPUT_TAG,
+    RoutingProblem, ROBOT_ROUND_TRIP_FACTOR, UNDERGROUND_OUTPUT_TAG,
 };
 use factorio_eval::logistics::{ROBOPORT_CHARGING_CAPACITY_W, ROBOT_ENERGY_PER_TILE_J};
 use factorio_layout::geometry::cardinal_vector;
@@ -472,9 +472,9 @@ impl Board<'_> {
                 dsum += dmin.max(1.0);
             }
             let mean_dist = dsum / reqs.len() as f64;
-            total_watts += (rate / 4.0) * (mean_dist * 1.85) * ROBOT_ENERGY_PER_TILE_J;
+            total_watts += (rate / 4.0) * (mean_dist * ROBOT_ROUND_TRIP_FACTOR) * ROBOT_ENERGY_PER_TILE_J;
         }
-        let needed_rps = ((total_watts / ROBOPORT_CHARGING_CAPACITY_W) + 1e-6)
+        let needed_rps = ((total_watts / (0.85 * ROBOPORT_CHARGING_CAPACITY_W)) + 1e-6)
             .ceil()
             .max(1.0) as usize;
         while rp_zones.len() < needed_rps {

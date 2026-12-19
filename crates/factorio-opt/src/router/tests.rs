@@ -891,7 +891,9 @@ fn strict_full_six_item_dual_wagon_train_standard() {
     env.place_substation(&mut l, 30, 34);
     env.place_substation(&mut l, 42, 34);
     let rp = env.place(&mut l, "roboport", 24, 29, NORTH);
-    l.logistics_mut(rp).robots = 300;
+    l.logistics_mut(rp).robots = 150;
+    let rp2 = env.place(&mut l, "roboport", 34, 29, NORTH);
+    l.logistics_mut(rp2).robots = 150;
 
     // 1 filtered bulk arm per item -> passive provider on south side of each wagon (y=22 -> chest y=23).
     for (i, &it) in w1_items.iter().enumerate() {

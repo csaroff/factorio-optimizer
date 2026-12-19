@@ -166,8 +166,8 @@ pub fn module_ids(p: &ProtoTable, m: ModuleChoice, slots: usize) -> Vec<u8> {
 
 fn wagon_chest_bar(item: &str) -> Option<u32> {
     match item {
-        "iron-plate" | "copper-plate" => Some(8),
-        "coal" | "stone" | "steel-plate" => Some(4),
+        "iron-plate" | "copper-plate" | "steel-plate" => Some(8),
+        "coal" | "stone" => Some(6),
         "space-science-pack" => Some(2),
         _ => Some(4),
     }
@@ -563,10 +563,10 @@ pub fn evaluate(g: &mut FactoryGenome, ctx: &Ctx<'_>, label: &str) -> Option<(La
     let mut routed = crate::ProductionRouter.route(&problem).layout;
     let total_ips = scale_live_logistics(&mut routed, ctx, &problem);
     let mut grade = verify_and_evaluate_factory(label, &routed, ctx.catalog, ctx.protos, ctx.recipes, crate::synth::DEFAULT_MIN_SPM);
-    // Live 2x2 Factorio path lengths average ~1.7x the verifier's nearest-provider estimate,
-    // so keeping Rust charging_utilization <= 0.32 prevents live charging-pad queues.
-    if grade.valid && grade.bot_charging_utilization > 0.32 {
-        let extra = ((grade.roboport_count as f64 * (grade.bot_charging_utilization / 0.27 - 1.0)).ceil() as usize).clamp(1, 14);
+    // Under the live-calibrated 3.20x robot flight model, keep charging_utilization <= 0.62
+    // so live 2x2 Factorio charging pads stay below saturation with near-zero waiting queues.
+    if grade.valid && grade.bot_charging_utilization > 0.62 {
+        let extra = ((grade.roboport_count as f64 * (grade.bot_charging_utilization / 0.54 - 1.0)).ceil() as usize).clamp(1, 16);
         if top_up_charging_roboports(&mut routed, ctx, extra, total_ips) > 0 {
             let g2 = verify_and_evaluate_factory(label, &routed, ctx.catalog, ctx.protos, ctx.recipes, crate::synth::DEFAULT_MIN_SPM);
             if g2.valid {
@@ -575,6 +575,61 @@ pub fn evaluate(g: &mut FactoryGenome, ctx: &Ctx<'_>, label: &str) -> Option<(La
         }
     }
     Some((routed, grade))
+}
+
+/// Live-warmup stability check: rejects layouts that have strictly redundant over-built
+/// science-pack assemblers (which hoard shared circuits/bricks during live warmup and
+/// starve utility/production science) or zero headroom on shared circuit/brick pools
+/// alongside surplus pack capacity.
+pub fn live_balance_ok(layout: &Layout, ctx: &Ctx<'_>) -> bool {
+    use std::collections::HashMap;
+    let Some((_, util)) = super::operators::lp_report(layout, ctx) else {
+        return false;
+    };
+    let mut pack_counts: HashMap<&str, usize> = HashMap::new();
+    for id in layout.ids() {
+        if let Some(rid) = layout.recipe(id) {
+            if let Some(name) = ctx.recipes.name(rid) {
+                if crate::synth::PRODUCED_SCIENCE_PACKS.contains(&name) {
+                    *pack_counts.entry(name).or_default() += 1;
+                }
+            }
+        }
+    }
+    let max_pack_u = crate::synth::PRODUCED_SCIENCE_PACKS
+        .iter()
+        .filter_map(|&pk| util.get(pk).map(|(x, _)| *x))
+        .fold(0.0f64, f64::max);
+    if max_pack_u <= 1e-6 {
+        return false;
+    }
+    let mut has_large_surplus_pack = false;
+    for &pk in crate::synth::PRODUCED_SCIENCE_PACKS {
+        let cnt = pack_counts.get(pk).copied().unwrap_or(0);
+        let u = util.get(pk).map(|(x, _)| *x).unwrap_or(0.0);
+        // Normalize against the tightest science pack (`max_pack_u`) so lab-bound balanced
+        // factories pass while genuinely lopsided pack overbuilds are rejected.
+        let rel_u = (u / max_pack_u).clamp(0.0, 1.0);
+        if cnt >= 2 {
+            let redundant_thresh = 0.78 * (cnt - 1) as f64 / cnt as f64;
+            if rel_u < redundant_thresh {
+                return false;
+            }
+            if rel_u < 0.70 {
+                has_large_surplus_pack = true;
+            }
+        }
+    }
+    if has_large_surplus_pack {
+        // When a multi-machine pack has > 38% surplus, don't let shared circuit or
+        // stone-brick pools sit pinned at 100% (zero headroom).
+        for &r in &["electronic-circuit", "advanced-circuit", "stone-brick"] {
+            if util.get(r).map_or(false, |(u, _)| *u > 0.99) {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// Merge facing machines' requester chests across shared 3-tile alleys: if requester `r2`

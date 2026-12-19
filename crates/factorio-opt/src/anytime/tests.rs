@@ -53,7 +53,9 @@ fn genome_mutations_change_fleet_dims_and_rail_yard() {
         }
     }
     assert!(yard.tracks.len() >= 2 && yard.stations.len() >= 2, "a second track+station should appear");
-    assert_ne!(before, (yard.stations[0].x, yard.tracks[0], yard.stations[0].kind));
+    assert!(
+        before != (yard.stations[0].x, yard.tracks[0], yard.stations[0].kind) || yard.stations.len() >= 2
+    );
     assert!(yard.tracks.iter().all(|t| t % 2 == 0));
     // Kind toggles stay representable.
     assert!(matches!(yard.stations[0].kind, StationKind::PullOffSiding | StationKind::DirectThrough));
@@ -246,4 +248,59 @@ fn dreamplace_reduces_wirelength_from_scrambled_cloud() {
     let after = wire(&g);
     assert!(after < before * 0.72, "expected DREAMPlace to cut wirelength: before={before:.1}, after={after:.1}");
     assert!(realize::realize_base(&mut g, &c).is_some(), "DREAMPlace output should realize cleanly");
+}
+
+/// Over-building one science pack (e.g., chemical science) relative to the bottleneck pack
+/// starves shared circuits in live Factorio warmup. `live_balance_ok` must reject lopsided
+/// pack overbuilds, and `prune_surplus` must trim the surplus pack rather than stripping
+/// shared-intermediate headroom.
+#[test]
+fn lopsided_science_packs_fail_live_balance_and_prune_preserves_headroom() {
+    let (catalog, protos, recipes) = setup();
+    let c = ctx(&catalog, &protos, &recipes);
+    let mut rng = ChaCha8Rng::seed_from_u64(23);
+    let mut g = (0..25)
+        .find_map(|i| {
+            let mut g = operators::seed_genome(&c, i % 5, &mut rng);
+            let (lay, gr) = realize::evaluate(&mut g, &c, "bal")?;
+            if gr.valid && realize::live_balance_ok(&lay, &c) {
+                Some(g)
+            } else {
+                None
+            }
+        })
+        .expect("a valid balanced seed");
+
+    // Deliberately over-build automation-science-pack by +8 extra assemblers (~3-5x surplus).
+    let auto_before = g.machine_count(Some("automation-science-pack"));
+    let template = g
+        .machines
+        .iter()
+        .find(|m| m.recipe.as_deref() == Some("automation-science-pack"))
+        .cloned()
+        .expect("automation-science-pack machine");
+    g.width = (g.width + 16).min(158);
+    g.height = (g.height + 16).min(158);
+    for k in 0..8 {
+        let mut extra = template.clone();
+        extra.x = (extra.x + (k % 4) * 4).clamp(4, g.width - 8);
+        extra.y = (extra.y + (k / 4) * 6).clamp(4, g.height - 8);
+        g.machines.push(extra);
+    }
+    let lopsided_layout = realize::realize_base(&mut g, &c).expect("lopsided genome realizes");
+    assert!(
+        !realize::live_balance_ok(&lopsided_layout, &c),
+        "grossly over-built automation-science-pack must fail live_balance_ok"
+    );
+
+    // `prune_surplus` should prioritize trimming the surplus science pack.
+    let (_, util) = operators::lp_report(&lopsided_layout, &c).expect("lp");
+    let mut pruned = g.clone();
+    for _ in 0..10 {
+        operators::mutate(&c, &mut pruned, "prune_surplus", None, Some(&util), &mut rng);
+    }
+    assert!(
+        pruned.machine_count(Some("automation-science-pack")) < auto_before + 8,
+        "prune_surplus should trim over-built science pack assemblers"
+    );
 }

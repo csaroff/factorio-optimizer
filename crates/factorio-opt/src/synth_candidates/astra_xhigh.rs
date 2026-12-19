@@ -1133,7 +1133,7 @@ fn search(ctx: &SynthContext, m: &Model, t: Instant, seed: u64) -> Vec<Elite> {
             ctx.min_spm,
         );
 
-        if !g.valid || g.bot_charging_utilization > 0.43 || g.effective_spm > target * 1.01 {
+        if !g.valid || g.bot_charging_utilization > 0.75 || g.effective_spm > target * 1.01 {
             continue;
         }
         retain(

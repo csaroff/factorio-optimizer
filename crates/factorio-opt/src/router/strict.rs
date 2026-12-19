@@ -1433,8 +1433,8 @@ pub fn verify_factory_routes(
             *rem_ins_cap.get_mut(&r_ins).unwrap() -= flow;
             remaining[di] -= flow;
 
-            // Exact trip cycle time & energy (1.85x loaded leg, 5 kJ/tile + 3 kW flight drain).
-            let d_rt = dist * 1.85;
+            // Exact trip cycle time & energy (calibrated 3.20x loaded hop, 5 kJ/tile + 3 kW flight drain).
+            let d_rt = dist * super::ROBOT_ROUND_TRIP_FACTOR;
             let t_fly = d_rt / ROBOT_SPEED_TILES_PER_S;
             let e_trip = d_rt * ROBOT_ENERGY_PER_TILE_J + ROBOT_FLIGHT_DRAIN_W * t_fly;
             let t_chg = e_trip / ROBOPORT_PAD_POWER_W;

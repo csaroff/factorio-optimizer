@@ -117,8 +117,10 @@ pub fn run(ctx: &Ctx<'_>, cfg: &Config, mut archive: Archive) -> Archive {
                     };
                     let mut gpu = 0;
                     let mut improved = (false, false);
-                    let live_ok = |gr: &crate::synth::FactoryGrade| gr.valid && gr.bot_charging_utilization <= 0.42;
-                    if live_ok(&grade) {
+                    let live_ok = |lay: &factorio_layout::Layout, gr: &crate::synth::FactoryGrade| {
+                        gr.valid && gr.bot_charging_utilization <= 0.75 && realize::live_balance_ok(lay, ctx)
+                    };
+                    if live_ok(&routed, &grade) {
                         improved = shared.lock().unwrap().insert(Elite::from_grade(g.clone(), &grade));
                         // Metal polish: alternate layout-level beacon search and module swaps.
                         if rng.gen_bool(0.45) {
@@ -130,8 +132,8 @@ pub fn run(ctx: &Ctx<'_>, cfg: &Config, mut archive: Archive) -> Archive {
                             };
                             if used { gpu = k; }
                             if g2 != g {
-                                if let Some((_, gr2)) = realize::evaluate(&mut g2, ctx, "polish") {
-                                    if live_ok(&gr2) {
+                                if let Some((lay2, gr2)) = realize::evaluate(&mut g2, ctx, "polish") {
+                                    if live_ok(&lay2, &gr2) {
                                         let r = shared.lock().unwrap().insert(Elite::from_grade(g2, &gr2));
                                         improved = (improved.0 || r.0, improved.1 || r.1);
                                     }

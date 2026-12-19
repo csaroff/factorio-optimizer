@@ -33,6 +33,11 @@ mod tests;
 /// Tag bit 0 on underground belts: `0` = input (goes underground), `1` = output (emerges).
 pub const UNDERGROUND_OUTPUT_TAG: u32 = 1;
 
+/// Empirically calibrated robot round-trip distance multiplier relative to the
+/// nearest-provider loaded hop (accounts for empty dispatch leg, charging detours,
+/// and non-nearest provider pulls observed in live 2x2 Factorio 2.1.25 runs).
+pub const ROBOT_ROUND_TRIP_FACTOR: f64 = 3.20;
+
 /// Exact Factorio 2.1.25 inserter pickup and drop tile coordinates.
 ///
 /// Verified against `data-raw-dump.json`:
@@ -774,9 +779,8 @@ pub fn verify_routed_layout(
 
             if let Some(net) = best_net {
                 let want = remaining.min(best_cap);
-                // Empirical robot cargo = 4 items/trip, round-trip ~1.85x loaded hop, 5 kJ/tile.
                 let trips_s = want / 4.0;
-                let watts = trips_s * (best_dist * 1.85) * ROBOT_ENERGY_PER_TILE_J;
+                let watts = trips_s * (best_dist * ROBOT_ROUND_TRIP_FACTOR) * ROBOT_ENERGY_PER_TILE_J;
                 *bot_flight_watts_per_net.entry(net).or_insert(0.0) += watts;
                 bot_demand_per_net.entry(net).or_default().push(want);
                 per_demand_bot_alloc.push((net, want, best_dist));

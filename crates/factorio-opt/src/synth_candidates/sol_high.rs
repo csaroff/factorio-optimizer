@@ -219,7 +219,7 @@ impl FreeFormSynthesizer for Candidate {
                                 eprintln!("{label} {d:?}: {:?}", g.violations);
                             }
                         }
-                        (g.valid && g.bot_charging_utilization <= 0.66).then(|| Entry {
+                        (g.valid && g.bot_charging_utilization <= 0.95).then(|| Entry {
                             design: d,
                             point: objectives(&g),
                             candidate: SynthCandidate { label, layout },
