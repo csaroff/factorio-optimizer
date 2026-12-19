@@ -867,6 +867,9 @@ pub fn verify_and_evaluate_factory(
             phys.fluid_nets_total
         ));
     }
+    if let Err(msg) = contract::check_train_throughput(&checked, protos, catalog, &prob.item_demands) {
+        violations.push(msg);
+    }
     let item_factor = phys.min_demand_fraction.clamp(0., 1.);
     if item_factor < 1. - 1e-7 {
         violations.push(format!("underdelivered_items:{:?}:{:.4}%", phys.bottleneck_demand, item_factor*100.));

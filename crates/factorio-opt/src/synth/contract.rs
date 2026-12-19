@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use super::*;
 use crate::router::{inserter_pickup_drop, inserter_throughput_ips};
 
@@ -168,6 +170,132 @@ pub(super) fn check_imports(layout: &Layout, protos: &ProtoTable, recipes: &Reci
             if *count < required {
                 return Err(format!("requester_count_too_small:{item}:{count}<{required}"));
             }
+        }
+    }
+    Ok(())
+}
+
+/// Mirror `control.lua::allocate_wagon_slots` (40 slots allocated proportionally
+/// to blueprint cargo weights, minimum 1 slot per manifested item).
+fn allocate_wagon_slots(cargo: &[(String, u32)]) -> Vec<(&str, u32)> {
+    if cargo.is_empty() {
+        return Vec::new();
+    }
+    let total_slots = 40u32;
+    let sum_w: u64 = cargo.iter().map(|(_, w)| (*w).max(1) as u64).sum();
+    let mut out: Vec<(&str, u32)> = cargo
+        .iter()
+        .map(|(name, w)| {
+            let slots = ((total_slots as u64 * (*w).max(1) as u64) / sum_w).max(1) as u32;
+            (name.as_str(), slots)
+        })
+        .collect();
+    let mut used: u32 = out.iter().map(|(_, s)| *s).sum();
+    while used > total_slots {
+        let Some((idx, _)) = out.iter().enumerate().max_by_key(|(_, (_, s))| *s) else {
+            break;
+        };
+        if out[idx].1 <= 1 {
+            break;
+        }
+        out[idx].1 -= 1;
+        used -= 1;
+    }
+    let mut idx = 0usize;
+    while used < total_slots && !out.is_empty() {
+        out[idx].1 += 1;
+        used += 1;
+        idx = (idx + 1) % out.len();
+    }
+    out
+}
+
+/// Enforce the physical 1-2 train turnaround and shared 2x2 West Loading Depot
+/// throughput ceiling per external solid input item (matching `control.lua`'s
+/// 40-slot wagon allocation, 10 depot bulk loaders per wagon, and train swap times).
+pub(super) fn check_train_throughput(
+    layout: &Layout,
+    protos: &ProtoTable,
+    catalog: &Catalog,
+    demands: &[crate::router::ItemFlowDemand],
+) -> Result<(), String> {
+    const BULK_IPS: f64 = 27.692307692307693;
+    const STATION_SWAP_SECS: f64 = 7.0;
+    const DEPOT_SWAP_SECS: f64 = 4.0;
+
+    // Sum total external demand per solid input item.
+    let mut demand_ips: BTreeMap<&str, f64> = BTreeMap::new();
+    for d in demands {
+        if d.producers.is_empty() && d.required_ips > 1e-9 {
+            *demand_ips.entry(d.item.as_str()).or_default() += d.required_ips;
+        }
+    }
+    if demand_ips.is_empty() {
+        return Ok(());
+    }
+
+    // Index wagons and their powered unloading inserter throughput per item.
+    let mut wagons: Vec<(EntityId, factorio_layout::geometry::Rect)> = Vec::new();
+    for id in layout.ids() {
+        if protos.get(layout.proto(id)).name == "cargo-wagon" {
+            wagons.push((id, layout.rect(protos, id)));
+        }
+    }
+    let mut unload_ips_by_wagon: HashMap<(EntityId, String), f64> = HashMap::new();
+    for id in layout.ids() {
+        let aname = protos.get(layout.proto(id)).name.as_str();
+        let rate = inserter_throughput_ips(aname);
+        if rate <= 0.0 {
+            continue;
+        }
+        let (ax, ay) = layout.pos(id);
+        let (pick, _) = inserter_pickup_drop(aname, ax, ay, layout.dir(id));
+        let Some(&(wid, _)) = wagons.iter().find(|(_, r)| r.contains_tile(pick.0, pick.1)) else {
+            continue;
+        };
+        let filters = &layout.logistics(id).filters;
+        for (item, _) in &layout.logistics(wid).cargo {
+            if filters.is_empty() || filters.iter().any(|f| f == item) {
+                *unload_ips_by_wagon.entry((wid, item.clone())).or_default() += rate;
+            }
+        }
+    }
+
+    // Sum per-stamp sustainable supply across all stamped wagons.
+    let mut supply_cap_ips: BTreeMap<String, f64> = BTreeMap::new();
+    for (wid, _) in wagons {
+        let alloc = allocate_wagon_slots(&layout.logistics(wid).cargo);
+        let n_items = alloc.len().max(1);
+        for (idx, (item, slots)) in alloc.iter().enumerate() {
+            let stack = catalog
+                .item(item)
+                .map(|it| it.stack_size as f64)
+                .unwrap_or(100.0);
+            let cargo_items = (*slots as f64) * stack;
+            // `control.lua` assigns 10 depot bulk loaders round-robin across `alloc`.
+            let depot_loaders = (10 / n_items) + usize::from(idx < (10 % n_items));
+            let depot_ips = (depot_loaders.max(1) as f64) * BULK_IPS;
+            // Two horizontal 2x2 copies share one off-stamp depot per rail row.
+            let cap_depot = 0.5 * cargo_items / (cargo_items / depot_ips + DEPOT_SWAP_SECS);
+            let unload_ips = unload_ips_by_wagon
+                .get(&(wid, (*item).to_string()))
+                .copied()
+                .unwrap_or(0.0);
+            let cap_swap = if unload_ips > 1e-9 {
+                cargo_items / (cargo_items / unload_ips + STATION_SWAP_SECS)
+            } else {
+                0.0
+            };
+            *supply_cap_ips.entry((*item).to_string()).or_default() += cap_depot.min(cap_swap);
+        }
+    }
+
+    for (item, req) in demand_ips {
+        let cap = supply_cap_ips.get(item).copied().unwrap_or(0.0);
+        if req > cap + 1e-6 {
+            return Err(format!(
+                "train_depot_throughput_exceeded:{item}:{req:.1}>{cap:.1}ips"
+            ));
         }
     }
     Ok(())

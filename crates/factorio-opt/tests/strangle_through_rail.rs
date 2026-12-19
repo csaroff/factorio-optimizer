@@ -244,3 +244,43 @@ fn signaled_through_rail_station_is_accepted() {
     );
     assert!(g.effective_spm >= DEFAULT_MIN_SPM);
 }
+
+#[test]
+fn undersized_wagon_slot_allocation_triggers_train_throughput_violation() {
+    let (catalog, protos, recipes) = load_env();
+    let routed = build_routed_baseline(&catalog, &protos, &recipes);
+    let mut signaled = make_through_rail_station(&routed, &protos, true);
+
+    // Shrink copper-plate's cargo weight to the minimum legal value (16) while
+    // iron/steel stay at 100, leaving copper with only 3 of 40 wagon slots
+    // (~300 plates per train -> swap/depot ceiling well below 30.8 SPM demand).
+    for id in signaled.ids().collect::<Vec<_>>() {
+        if protos.get(signaled.proto(id)).name == "cargo-wagon" {
+            for (item, weight) in &mut signaled.logistics_mut(id).cargo {
+                if item == "copper-plate" {
+                    *weight = 16;
+                }
+            }
+        }
+    }
+
+    let g = verify_and_evaluate_factory(
+        "starved_wagon_slots",
+        &signaled,
+        &catalog,
+        &protos,
+        &recipes,
+        DEFAULT_MIN_SPM,
+    );
+    assert!(
+        !g.valid,
+        "a wagon with too few copper-plate slots to sustain live train turnaround must be rejected"
+    );
+    assert!(
+        g.violations
+            .iter()
+            .any(|v| v.contains("train_depot_throughput_exceeded:copper-plate")),
+        "expected train_depot_throughput_exceeded:copper-plate, got: {:?}",
+        g.violations
+    );
+}
