@@ -1016,6 +1016,122 @@ def test_dead_end_eastbound_train_stop_fails_closed():
     assert res["setup"]["external_train"]["automatic_trains_spawned"] == 0
 
 
+def test_multi_row_through_rails_nest_external_loops_without_crossings():
+    """Multi-row through-rail blueprints (e.g. 2 tracks/stamp in 2x2 = 4 rows)
+    must nest their off-stamp clockwise return loops concentrically: higher rows
+    (smaller y) wrap outside lower rows so horizontal approaches/exits never
+    cross another row's vertical return leg and deadlock all fleets.
+    """
+    entities: list[dict[str, Any]] = [
+        {"entity_number": 1, "name": "substation", "position": {"x": 20, "y": 30}},
+    ]
+    eid = 2
+    stamp_w, stamp_h = 60, 60
+    # Two horizontal through-rail tracks in one stamp: row A (y=19, 1 station)
+    # and row B (y=39, 2 distinct-position stations to also cover unequal group counts).
+    for ry in (19, 39):
+        for rx in range(1, stamp_w, 2):
+            entities.append(
+                {
+                    "entity_number": eid,
+                    "name": "straight-rail",
+                    "position": {"x": rx, "y": ry},
+                    "direction": 4,
+                }
+            )
+            eid += 1
+    station_specs = [
+        (19, 37, "iron-plate"),
+        (39, 25, "copper-plate"),
+        (39, 55, "coal"),
+    ]
+    for ry, sx, item in station_specs:
+        entities.append(
+            {
+                "entity_number": eid,
+                "name": "train-stop",
+                "position": {"x": sx, "y": ry + 2},
+                "direction": 4,
+            }
+        )
+        eid += 1
+        for dx in (10, 17):
+            entities.append(
+                {
+                    "entity_number": eid,
+                    "name": "cargo-wagon",
+                    "position": {"x": sx - dx, "y": ry},
+                    "direction": 4,
+                    "items": [
+                        {
+                            "id": {"name": item, "quality": "normal"},
+                            "items": {"in_inventory": [{"inventory": 1, "stack": 0, "count": 100}]},
+                        }
+                    ],
+                }
+            )
+            eid += 1
+
+    out = run_control_lua(
+        {
+            "mode": "measure",
+            "blueprint": {"blueprint": {"entities": entities}},
+            "config": {
+                "grid": [2, 2],
+                "stamp_width": stamp_w,
+                "stamp_height": stamp_h,
+                "warmup_ticks": 5,
+                "measure_ticks": 5,
+            },
+            "result_filename": "res.json",
+        },
+        ticks=15,
+        extra_lua_after="""
+local ext_horiz = {}
+local ext_vert = {}
+for _, e in ipairs(MOCK_ALL_ENTITIES()) do
+  if e.valid and e.name == "straight-rail" then
+    local x, y = e.position.x, e.position.y
+    if e.direction == 4 or e.direction == 12 then
+      if x < 0 or x > 120 then
+        ext_horiz[#ext_horiz + 1] = { x = x, y = y }
+      end
+    elseif e.direction == 0 or e.direction == 8 then
+      ext_vert[#ext_vert + 1] = { x = x, y = y }
+    end
+  end
+end
+MOCK_EXTRA_OUTPUT = { ext_horiz = ext_horiz, ext_vert = ext_vert }
+""",
+    )
+    res = out["result"]
+    assert res["ok"] is True, res["setup"]["errors"]
+    assert res["setup"]["external_train"]["through_rail_rows"] == 4
+
+    ext_horiz = out["extra"]["ext_horiz"]
+    ext_vert = out["extra"]["ext_vert"]
+
+    # Every off-stamp vertical return rail must be completely disjoint from
+    # every horizontal approach/exit rail (no unsignaled cross-row intersections).
+    horiz_tiles = {(r["x"], r["y"]) for r in ext_horiz}
+    vert_tiles = {(r["x"], r["y"]) for r in ext_vert}
+    crossings = sorted(horiz_tiles & vert_tiles)
+    assert crossings == [], f"off-stamp return loops cross each other at: {crossings}"
+
+    # Verify strict concentric nesting: higher rows (smaller y) extend further
+    # west and further east than lower rows, even when lower rows have more depot groups.
+    row_ys = [19, 39, 79, 99]
+    west_min_x = {ry: min(r["x"] for r in ext_horiz if r["y"] == ry and r["x"] < 0) for ry in row_ys}
+    east_max_x = {ry: max(r["x"] for r in ext_horiz if r["y"] == ry and r["x"] > 120) for ry in row_ys}
+    for upper, lower in zip(row_ys, row_ys[1:]):
+        assert west_min_x[upper] < west_min_x[lower], (
+            f"row y={upper} west turn ({west_min_x[upper]}) must wrap outside row y={lower} ({west_min_x[lower]})"
+        )
+        assert east_max_x[upper] > east_max_x[lower], (
+            f"row y={upper} east turn ({east_max_x[upper]}) must wrap outside row y={lower} ({east_max_x[lower]})"
+        )
+
+
 def test_rotated_fluid_assembler_preserves_blueprint_direction():
     bp = {
         "blueprint": {
