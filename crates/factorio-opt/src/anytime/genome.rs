@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 pub enum ModuleChoice {
     Speed,
     Efficiency,
+    SpeedEff,
     Empty,
 }
 
@@ -36,7 +37,7 @@ pub struct StationGene {
     /// Wagon nearest the stop.
     pub w1_cargo: Vec<CargoGene>,
     pub w2_cargo: Vec<CargoGene>,
-    /// Unload arm counts for (w1, w2), 1..=5 each.
+    /// Unload arm counts for (w1, w2), 1..=10 each (north + south on sidings).
     pub arms: (u8, u8),
 }
 
@@ -88,7 +89,7 @@ impl FactoryGenome {
     /// Keep geometry legal-ish after arbitrary edits: even dims, tracks inside the
     /// stamp, stations referencing existing tracks, every wagon non-empty.
     pub fn normalize(&mut self) {
-        self.width = (self.width.clamp(80, 158) / 2) * 2;
+        self.width = (self.width.clamp(74, 158) / 2) * 2;
         self.height = (self.height.clamp(60, 158) / 2) * 2;
         self.spacing = self.spacing.clamp(0, 6);
         for m in &mut self.machines {
@@ -108,7 +109,8 @@ impl FactoryGenome {
         for s in &mut self.stations {
             s.track_idx = s.track_idx.min(nt - 1);
             s.x = (s.x.max(0) / 2) * 2;
-            s.arms = (s.arms.0.clamp(1, 5), s.arms.1.clamp(1, 5));
+            let max_arms = if s.kind == StationKind::PullOffSiding { 10 } else { 5 };
+            s.arms = (s.arms.0.clamp(1, max_arms), s.arms.1.clamp(1, max_arms));
             for c in s.w1_cargo.iter_mut().chain(s.w2_cargo.iter_mut()) {
                 c.weight = c.weight.clamp(16, 100);
             }

@@ -145,11 +145,31 @@ fn spiral(grid: &Grid, x: i32, y: i32, size: i32, pad: i32, dock: Option<u8>, ma
     None
 }
 
-fn module_name(m: ModuleChoice) -> Option<&'static str> {
+pub fn module_ids(p: &ProtoTable, m: ModuleChoice, slots: usize) -> Vec<u8> {
+    if slots == 0 {
+        return Vec::new();
+    }
+    let sp = p.module_id("speed-module-2").unwrap();
+    let ef = p.module_id("efficiency-module-2").unwrap();
     match m {
-        ModuleChoice::Speed => Some("speed-module-2"),
-        ModuleChoice::Efficiency => Some("efficiency-module-2"),
-        ModuleChoice::Empty => None,
+        ModuleChoice::Speed => vec![sp; slots],
+        ModuleChoice::Efficiency => vec![ef; slots],
+        ModuleChoice::SpeedEff => {
+            let n_sp = slots / 2;
+            let mut out = vec![sp; n_sp];
+            out.resize(slots, ef);
+            out
+        }
+        ModuleChoice::Empty => Vec::new(),
+    }
+}
+
+fn wagon_chest_bar(item: &str) -> Option<u32> {
+    match item {
+        "iron-plate" | "copper-plate" => Some(8),
+        "coal" | "stone" | "steel-plate" => Some(4),
+        "space-science-pack" => Some(2),
+        _ => Some(4),
     }
 }
 
@@ -254,7 +274,9 @@ fn place_rails(g: &FactoryGenome, ctx: &Ctx<'_>, layout: &mut Layout, grid: &mut
                 layout.logistics_mut(wagon).cargo.push((c.item.clone(), c.weight));
             }
             // Arms split across cargo items in proportion to weight (at least one each).
-            let n = (arms as usize).max(cargo.len()).min(5);
+            // PullOffSiding supports up to 5 north + 5 south arms per wagon; DirectThrough uses north only.
+            let max_arms = if s.kind == StationKind::PullOffSiding { 10 } else { 5 };
+            let n = (arms as usize).max(cargo.len()).min(max_arms);
             let total: u32 = cargo.iter().map(|c| c.weight).sum();
             let mut filters: Vec<&str> = cargo.iter().map(|c| c.item.as_str()).collect();
             let mut order: Vec<_> = cargo.iter().collect();
@@ -262,17 +284,26 @@ fn place_rails(g: &FactoryGenome, ctx: &Ctx<'_>, layout: &mut Layout, grid: &mut
             let mut k = 0;
             while filters.len() < n {
                 let c = order[k % order.len()];
-                if c.weight * 5 >= total || k >= order.len() {
+                if c.weight * max_arms as u32 >= total || k >= order.len() {
                     filters.push(c.item.as_str());
                 }
                 k += 1;
             }
             filters.sort_by_key(|f| cargo.iter().position(|c| c.item == *f));
             for (i, item) in filters.iter().enumerate() {
-                let px = x + dx + i as i32;
-                let arm = layout.insert(p, EntitySpec::new(id("bulk-inserter"), px, y_rail - 1, 8)).unwrap();
-                layout.logistics_mut(arm).filters.push((*item).to_owned());
-                layout.insert(p, EntitySpec::new(id("passive-provider-chest"), px, y_rail - 2, 0)).unwrap();
+                if i < 5 {
+                    let px = x + dx + i as i32;
+                    let arm = layout.insert(p, EntitySpec::new(id("bulk-inserter"), px, y_rail - 1, 8)).unwrap();
+                    layout.logistics_mut(arm).filters.push((*item).to_owned());
+                    let ch = layout.insert(p, EntitySpec::new(id("passive-provider-chest"), px, y_rail - 2, 0)).unwrap();
+                    layout.logistics_mut(ch).bar = wagon_chest_bar(item);
+                } else {
+                    let px = x + dx + (i - 5) as i32;
+                    let arm = layout.insert(p, EntitySpec::new(id("bulk-inserter"), px, y_rail + 2, 0)).unwrap();
+                    layout.logistics_mut(arm).filters.push((*item).to_owned());
+                    let ch = layout.insert(p, EntitySpec::new(id("passive-provider-chest"), px, y_rail + 3, 0)).unwrap();
+                    layout.logistics_mut(ch).bar = wagon_chest_bar(item);
+                }
             }
         }
     }
@@ -299,6 +330,13 @@ pub fn realize_base(g: &mut FactoryGenome, ctx: &Ctx<'_>) -> Option<Layout> {
             grid.mark(x, y, 2, 2);
         }
     }
+    // Keep the 1-tile right/bottom border clear of chests/machines because a 2x2-gap-safe
+    // roboport orange zone only covers [0..W-1) x [0..H-1).
+    grid.mark_keep(g.width - 1, 0, 1, g.height);
+    grid.mark_keep(0, g.height - 1, g.width, 1);
+    // Reserve connected, 2x2 gap-safe roboports covering all quadrants before machines
+    // pack tightly, guaranteeing 100% orange coverage and healthy charging headroom.
+    place_pre_roboports(g, ctx, &mut layout, &mut grid);
     // Flush packing would leave no 2x2 gaps for substations. Reserve power sites on a
     // pitch just under the substation's 18-tile coverage; the router picks among them.
     let mut py = 9;
@@ -331,7 +369,7 @@ pub fn realize_base(g: &mut FactoryGenome, ctx: &Ctx<'_>) -> Option<Layout> {
         let mods: Vec<u8> = match rname {
             None => vec![prod2; slots],
             Some(r) if ctx.catalog.recipes[r].allow_productivity => vec![prod2; slots],
-            Some(_) => module_name(m.modules).map(|n| vec![p.module_id(n).unwrap(); slots]).unwrap_or_default(),
+            Some(_) => module_ids(p, m.modules, slots),
         };
         let mut spec = EntitySpec::new(pid, x, y, if size == 3 { m.dir } else { 0 }).with_modules(&mods);
         if let Some(r) = rname {
@@ -351,9 +389,9 @@ pub fn realize_base(g: &mut FactoryGenome, ctx: &Ctx<'_>) -> Option<Layout> {
     if g.allow_di {
         wire_direct_insertion(ctx, &mut layout, &mut grid);
     }
-    // Pipe rings around wet machines block beacons only after all machines are in.
+    // Pipe rings around wet machines keep at least 2 tiles clear of beacons so pipes stay clean.
     for &(x, y, s) in &wet_rings {
-        let c = g.beacon_clear.max(1);
+        let c = g.beacon_clear.max(2);
         grid.mark_keep(x - c, y - c, s + 2 * c, s + 2 * c);
     }
     let beacon = p.id("beacon").unwrap();
@@ -361,11 +399,92 @@ pub fn realize_base(g: &mut FactoryGenome, ctx: &Ctx<'_>) -> Option<Layout> {
         let Some((x, y)) = spiral(&grid, b.x, b.y, 3, 0, None, 6) else { continue };
         b.x = x;
         b.y = y;
-        let mods: Vec<u8> = module_name(b.modules).map(|n| vec![p.module_id(n).unwrap(); 2]).unwrap_or_default();
+        let mods = module_ids(p, b.modules, 2);
         layout.insert(p, EntitySpec::new(beacon, x, y, 0).with_modules(&mods)).ok()?;
         grid.mark(x, y, 3, 3);
     }
     Some(layout)
+}
+
+/// Place a minimal connected set of 2x2-gap-safe roboports covering all 4 quadrants of
+/// `[0..W-1) x [0..H-1)` plus a station-adjacent charging port before machines pack tightly.
+/// Any 4x4 origin inside `[23..W-28] x [23..H-28]` keeps its 50x50 orange zone inside
+/// `[0..W-1) x [0..H-1)`, guaranteeing zero 2x2 roboport gap violations.
+fn place_pre_roboports(g: &FactoryGenome, ctx: &Ctx<'_>, layout: &mut Layout, grid: &mut Grid) {
+    let xlo = 23;
+    let xhi = g.width - 28;
+    let ylo = 23;
+    let yhi = g.height - 28;
+    if xlo > xhi || ylo > yhi {
+        return;
+    }
+    let rp_id = ctx.protos.id("roboport").unwrap();
+    let cx = (xlo + xhi) / 2;
+    let cy = (ylo + yhi) / 2;
+
+    // Build a grid of anchor columns/rows spaced by <= 46 tiles (<= 50 orange reach) so
+    // the entire [0..W-1) x [0..H-1) interior is 100% covered and one connected network.
+    let mut xs = vec![xlo];
+    if xhi - xlo > 46 {
+        xs.push(cx);
+    }
+    if xhi > xlo + 4 {
+        xs.push(xhi);
+    }
+    let mut ys = vec![ylo];
+    if yhi - ylo > 46 {
+        ys.push(cy);
+    }
+    if yhi > ylo + 4 {
+        ys.push(yhi);
+    }
+    // Order from center outward so every newly added roboport connects to the placed set.
+    let mut targets: Vec<(i32, i32)> = Vec::new();
+    for &y in &ys {
+        for &x in &xs {
+            targets.push((x, y));
+        }
+    }
+    targets.sort_by_key(|&(x, y)| (x - cx).abs() + (y - cy).abs());
+    // Also add 1 station-adjacent charging port if space allows.
+    if let Some(s) = g.stations.first() {
+        let sy = g.tracks[s.track_idx] + if s.kind == StationKind::PullOffSiding { 6 } else { 0 };
+        let sx = match s.kind {
+            StationKind::PullOffSiding => s.x + 29,
+            StationKind::DirectThrough => s.x + 9,
+        };
+        targets.push((sx.clamp(xlo, xhi), sy.clamp(ylo, yhi)));
+    }
+
+    let mut placed: Vec<(i32, i32)> = Vec::new();
+    for (tx, ty) in targets {
+        let mut best: Option<(i32, i32, i32)> = None;
+        for dy in -8..=8 {
+            for dx in -8..=8 {
+                let (x, y) = (tx + dx, ty + dy);
+                if x < xlo || x > xhi || y < ylo || y > yhi || !grid.free_rect(x, y, 4, 4) {
+                    continue;
+                }
+                if placed.iter().any(|&(px, py)| (px - x).abs() < 6 && (py - y).abs() < 6) {
+                    continue;
+                }
+                if !placed.is_empty() && !placed.iter().any(|&(px, py)| (px - x).abs() <= 50 && (py - y).abs() <= 50) {
+                    continue;
+                }
+                let d = dx * dx + dy * dy;
+                if best.map_or(true, |b| d < b.0) {
+                    best = Some((d, x, y));
+                }
+            }
+        }
+        if let Some((_, x, y)) = best {
+            if let Ok(id) = layout.insert(ctx.protos, EntitySpec::new(rp_id, x, y, 0)) {
+                layout.logistics_mut(id).robots = 54;
+                grid.mark(x, y, 4, 4);
+                placed.push((x, y));
+            }
+        }
+    }
 }
 
 /// Emergent direct insertion: wherever a dry producer and a dry consumer of one of its
@@ -434,29 +553,277 @@ fn wire_direct_insertion(ctx: &Ctx<'_>, layout: &mut Layout, grid: &mut Grid) {
 }
 
 /// Full pipeline: realize, route with the shared production router, verify with the
-/// frozen independent verifier.
+/// frozen independent verifier. If bot charging utilization exceeds 0.50, add connected
+/// gap-safe powered roboports near high-traffic zones and re-verify so live Factorio
+/// does not build a 200-bot charging queue.
 pub fn evaluate(g: &mut FactoryGenome, ctx: &Ctx<'_>, label: &str) -> Option<(Layout, FactoryGrade)> {
     let base = realize_base(g, ctx)?;
     let allowed = AllowedModes { direct_insertion: g.allow_di, belts: g.allow_belts, bots: true };
     let (problem, _) = build_routing_problem_for_layout(&base, ctx.catalog, ctx.protos, ctx.recipes, allowed)?;
     let mut routed = crate::ProductionRouter.route(&problem).layout;
-    scale_live_logistics(&mut routed, ctx, &problem);
-    let grade = verify_and_evaluate_factory(label, &routed, ctx.catalog, ctx.protos, ctx.recipes, crate::synth::DEFAULT_MIN_SPM);
+    let total_ips = scale_live_logistics(&mut routed, ctx, &problem);
+    let mut grade = verify_and_evaluate_factory(label, &routed, ctx.catalog, ctx.protos, ctx.recipes, crate::synth::DEFAULT_MIN_SPM);
+    // Live 2x2 Factorio path lengths average ~1.7x the verifier's nearest-provider estimate,
+    // so keeping Rust charging_utilization <= 0.32 prevents live charging-pad queues.
+    if grade.valid && grade.bot_charging_utilization > 0.32 {
+        let extra = ((grade.roboport_count as f64 * (grade.bot_charging_utilization / 0.27 - 1.0)).ceil() as usize).clamp(1, 14);
+        if top_up_charging_roboports(&mut routed, ctx, extra, total_ips) > 0 {
+            let g2 = verify_and_evaluate_factory(label, &routed, ctx.catalog, ctx.protos, ctx.recipes, crate::synth::DEFAULT_MIN_SPM);
+            if g2.valid {
+                grade = g2;
+            }
+        }
+    }
     Some((routed, grade))
 }
 
-/// Scale requester chest request counts to ~12 seconds of each connected machine's
-/// flow (preventing beaconed assemblers from running dry between robot flights) and
-/// size roboport fleets proportionally to total bot flow so high-SPM stamps never
-/// starve on the router's default 50-robot-per-port seed.
+/// Merge facing machines' requester chests across shared 3-tile alleys: if requester `r2`
+/// feeds machine `m2` and another requester `r1` is reachable from `m2` via a 1-tile
+/// cardinal bulk inserter on a free tile (or `a2`'s tile), merge `r2`'s requests into
+/// `r1`, re-seat `m2`'s inserter to pick from `r1`, and delete `r2`.
+fn merge_shared_requesters(routed: &mut Layout, ctx: &Ctx<'_>) {
+    use std::collections::{BTreeMap, HashMap};
+    use factorio_layout::Role;
+    use crate::router::inserter_pickup_drop;
+
+    let p = ctx.protos;
+    let bulk = p.id("bulk-inserter").unwrap();
+    let mut tile_ent: HashMap<(i32, i32), factorio_layout::EntityId> = HashMap::new();
+    let mut blocked_tiles: std::collections::HashSet<(i32, i32)> = std::collections::HashSet::new();
+    let mut subs: Vec<(i32, i32)> = Vec::new();
+    for id in routed.ids() {
+        let name = p.get(routed.proto(id)).name.as_str();
+        if name == "substation" {
+            subs.push(routed.pos(id));
+        }
+        let is_rail = matches!(name, "straight-rail" | "curved-rail-a" | "curved-rail-b" | "half-diagonal-rail" | "cargo-wagon" | "locomotive");
+        for xy in routed.rect(p, id).tiles() {
+            blocked_tiles.insert(xy);
+            if !is_rail {
+                tile_ent.insert(xy, id);
+            }
+        }
+    }
+    let is_powered = |x: i32, y: i32| -> bool {
+        subs.iter().any(|&(sx, sy)| x >= sx - 8 && x < sx + 10 && y >= sy - 8 && y < sy + 10)
+    };
+
+    // Map each requester chest to the list of (arm_id, machine_id) pairs picking from it.
+    let mut req_feeds: HashMap<factorio_layout::EntityId, Vec<(factorio_layout::EntityId, factorio_layout::EntityId)>> = HashMap::new();
+    for id in routed.ids() {
+        let aname = p.get(routed.proto(id)).name.as_str();
+        if !matches!(aname, "inserter" | "fast-inserter" | "long-handed-inserter" | "bulk-inserter") {
+            continue;
+        }
+        let (ax, ay) = routed.pos(id);
+        let (pick, drop) = inserter_pickup_drop(aname, ax, ay, routed.dir(id));
+        let (Some(&src), Some(&dst)) = (tile_ent.get(&pick), tile_ent.get(&drop)) else { continue };
+        if p.get(routed.proto(src)).name == "requester-chest" && p.get(routed.proto(dst)).role == Role::Machine {
+            req_feeds.entry(src).or_default().push((id, dst));
+        }
+    }
+
+    // Candidate single-consumer requester chests to fold into a nearby neighbor requester.
+    let mut req_ids: Vec<factorio_layout::EntityId> = req_feeds.keys().copied().collect();
+    req_ids.sort();
+    let mut removed = std::collections::HashSet::new();
+    let mut kept = std::collections::HashSet::new();
+    for r2 in req_ids {
+        if removed.contains(&r2) || kept.contains(&r2) {
+            continue;
+        }
+        let Some(feeds) = req_feeds.get(&r2) else { continue };
+        if feeds.len() != 1 {
+            continue;
+        }
+        let (a2, m2) = feeds[0];
+        let m2_rect = routed.rect(p, m2);
+        let (a2x, a2y) = routed.pos(a2);
+        let (r2x, r2y) = routed.pos(r2);
+
+        // Search all cardinal tiles 2 away from `m2`'s perimeter for an existing requester `r1`.
+        let mut target: Option<(factorio_layout::EntityId, i32, i32, u8)> = None;
+        'search: for (dir, dx, dy) in [(0u8, 0, -1), (4, 1, 0), (8, 0, 1), (12, -1, 0)] {
+            // Arm at `(ax, ay)` with `dir` picks from `(ax+dx, ay+dy)` and drops at `(ax-dx, ay-dy)`.
+            for (mx, my) in m2_rect.tiles() {
+                let (ax, ay) = (mx + dx, my + dy);
+                if m2_rect.contains_tile(ax, ay) || ax < 0 || ay < 0 || ax >= routed.width || ay >= routed.height {
+                    continue;
+                }
+                let (rx, ry) = (ax + dx, ay + dy);
+                let Some(&r1) = tile_ent.get(&(rx, ry)) else { continue };
+                if r1 == r2 || removed.contains(&r1) || p.get(routed.proto(r1)).name != "requester-chest" {
+                    continue;
+                }
+                // Arm tile must be powered and either completely empty or occupied solely by `a2` / `r2`.
+                if !is_powered(ax, ay) {
+                    continue;
+                }
+                if blocked_tiles.contains(&(ax, ay)) {
+                    match tile_ent.get(&(ax, ay)) {
+                        Some(&occ) if occ == a2 || occ == r2 => {}
+                        _ => continue,
+                    }
+                }
+                let (pick, drop) = inserter_pickup_drop("bulk-inserter", ax, ay, dir);
+                if pick != (rx, ry) || !m2_rect.contains_tile(drop.0, drop.1) {
+                    continue;
+                }
+                // Keep merged chest requests compact (<= 8 distinct items).
+                let mut merged: BTreeMap<String, u32> = BTreeMap::new();
+                for (it, cnt) in &routed.logistics(r1).requests {
+                    *merged.entry(it.clone()).or_default() += *cnt;
+                }
+                for (it, cnt) in &routed.logistics(r2).requests {
+                    *merged.entry(it.clone()).or_default() += *cnt;
+                }
+                if merged.len() > 8 {
+                    continue;
+                }
+                target = Some((r1, ax, ay, dir));
+                break 'search;
+            }
+        }
+
+        if let Some((r1, ax, ay, dir)) = target {
+            let mut merged: BTreeMap<String, u32> = BTreeMap::new();
+            for (it, cnt) in &routed.logistics(r1).requests {
+                *merged.entry(it.clone()).or_default() += *cnt;
+            }
+            for (it, cnt) in &routed.logistics(r2).requests {
+                *merged.entry(it.clone()).or_default() += *cnt;
+            }
+            let r1_reqs: Vec<(String, u32)> = merged.into_iter().map(|(k, v)| (k, v.min(600))).collect();
+            let old_a2_log = routed.logistics(a2).clone();
+            let old_r2_log = routed.logistics(r2).clone();
+            if let (Ok(old_a2), Ok(old_r2)) = (routed.remove(a2), routed.remove(r2)) {
+                if let Ok(new_arm) = routed.insert(p, EntitySpec::new(bulk, ax, ay, dir)) {
+                    routed.logistics_mut(r1).requests = r1_reqs;
+                    tile_ent.remove(&(a2x, a2y));
+                    tile_ent.remove(&(r2x, r2y));
+                    blocked_tiles.remove(&(a2x, a2y));
+                    blocked_tiles.remove(&(r2x, r2y));
+                    tile_ent.insert((ax, ay), new_arm);
+                    blocked_tiles.insert((ax, ay));
+                    removed.insert(r2);
+                    kept.insert(r1);
+                } else {
+                    // Roll back cleanly if insertion failed for any reason.
+                    if let Ok(id) = routed.insert(p, old_a2) {
+                        *routed.logistics_mut(id) = old_a2_log;
+                    }
+                    if let Ok(id) = routed.insert(p, old_r2) {
+                        *routed.logistics_mut(id) = old_r2_log;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Add extra connected, 2x2-gap-safe, powered roboports near high-traffic chests when
+/// charging utilization exceeds 0.50, then rebalance robots per port.
+fn top_up_charging_roboports(
+    routed: &mut Layout,
+    ctx: &Ctx<'_>,
+    extra: usize,
+    total_ips: f64,
+) -> usize {
+    let p = ctx.protos;
+    let rp_id = p.id("roboport").unwrap();
+    let (w, h) = (routed.width, routed.height);
+    let (xlo, xhi, ylo, yhi) = (23, w - 28, 23, h - 28);
+    if xlo > xhi || ylo > yhi {
+        return 0;
+    }
+    let mut occ = vec![false; (w * h) as usize];
+    let mut rps: Vec<(i32, i32)> = Vec::new();
+    let mut subs: Vec<(i32, i32)> = Vec::new();
+    let mut hot_x = 0.0f64;
+    let mut hot_y = 0.0f64;
+    let mut hot_n = 0.0f64;
+    for id in routed.ids() {
+        let name = p.get(routed.proto(id)).name.as_str();
+        let (ex, ey) = routed.pos(id);
+        if name == "roboport" {
+            rps.push((ex, ey));
+        } else if name == "substation" {
+            subs.push((ex, ey));
+        } else if matches!(name, "passive-provider-chest" | "requester-chest") {
+            hot_x += ex as f64;
+            hot_y += ey as f64;
+            hot_n += 1.0;
+        }
+        for (tx, ty) in routed.rect(p, id).tiles() {
+            if tx >= 0 && ty >= 0 && tx < w && ty < h {
+                occ[(ty * w + tx) as usize] = true;
+            }
+        }
+    }
+    if rps.is_empty() || subs.is_empty() {
+        return 0;
+    }
+    let (cx, cy) = if hot_n > 0.0 { (hot_x / hot_n, hot_y / hot_n) } else { (w as f64 * 0.5, h as f64 * 0.5) };
+    let powered = |x: i32, y: i32| -> bool {
+        // Substation 2x2 at (sx, sy) supplies [sx-8..sx+10) x [sy-8..sy+10); roboport 4x4 intersects it.
+        subs.iter().any(|&(sx, sy)| x < sx + 10 && x + 4 > sx - 8 && y < sy + 10 && y + 4 > sy - 8)
+    };
+    let mut added = 0;
+    for _ in 0..extra {
+        let mut best: Option<(f64, i32, i32)> = None;
+        for y in ylo..=yhi {
+            for x in xlo..=xhi {
+                if !(y..y + 4).all(|ty| (x..x + 4).all(|tx| !occ[(ty * w + tx) as usize])) {
+                    continue;
+                }
+                if !powered(x, y) {
+                    continue;
+                }
+                if !rps.iter().any(|&(rx, ry)| (rx - x).abs() <= 50 && (ry - y).abs() <= 50) {
+                    continue;
+                }
+                let d = (x as f64 + 2.0 - cx).hypot(y as f64 + 2.0 - cy);
+                if best.map_or(true, |b| d < b.0) {
+                    best = Some((d, x, y));
+                }
+            }
+        }
+        let Some((_, x, y)) = best else { break };
+        if routed.insert(p, EntitySpec::new(rp_id, x, y, 0)).is_ok() {
+            for ty in y..y + 4 {
+                for tx in x..x + 4 {
+                    occ[(ty * w + tx) as usize] = true;
+                }
+            }
+            rps.push((x, y));
+            added += 1;
+        }
+    }
+    if added > 0 {
+        let rp_ids: Vec<_> = routed.ids().filter(|&id| p.get(routed.proto(id)).name == "roboport").collect();
+        let desired_total = (total_ips * 2.8).ceil().max(80.0) as u32;
+        let per_port = ((desired_total + rp_ids.len() as u32 - 1) / rp_ids.len() as u32).clamp(35, 75);
+        for rp in rp_ids {
+            routed.logistics_mut(rp).robots = per_port;
+        }
+    }
+    added
+}
+
+/// Merge shared facing requester chests, clamp internal provider chests to `bar = 1`
+/// (preventing surplus pack branches from hoarding shared intermediates during live
+/// warmup), scale requester buffers to ~18s of flow + 3x recipe inputs, and size bot
+/// fleets to 35..=75 per roboport so charging pads stay unsaturated.
 fn scale_live_logistics(
     routed: &mut Layout,
     ctx: &Ctx<'_>,
     problem: &crate::router::RoutingProblem<'_>,
-) {
-    use std::collections::HashMap;
+) -> f64 {
+    use std::collections::{HashMap, HashSet};
     use factorio_layout::Role;
     use crate::router::inserter_pickup_drop;
+
+    merge_shared_requesters(routed, ctx);
 
     // Sum per-(consumer, item) required ips from the LP routing demands.
     let mut consumer_ips: HashMap<(factorio_layout::EntityId, &str), f64> = HashMap::new();
@@ -472,15 +839,23 @@ fn scale_live_logistics(
         }
     }
 
-    // Map each tile to its entity so we can link requester chests -> inserters -> consumers.
+    // Map each tile to its entity so we can link requester chests -> inserters -> consumers
+    // and identify wagon unloading chests (which keep larger bars).
     let mut tile_ent: HashMap<(i32, i32), factorio_layout::EntityId> = HashMap::new();
+    let mut wagon_tiles: HashSet<(i32, i32)> = HashSet::new();
     let mut roboports = Vec::new();
     for id in routed.ids() {
         let name = ctx.protos.get(routed.proto(id)).name.as_str();
         if name == "roboport" {
             roboports.push(id);
         }
-        if matches!(name, "straight-rail" | "curved-rail-a" | "curved-rail-b" | "half-diagonal-rail" | "cargo-wagon" | "locomotive") {
+        if name == "cargo-wagon" {
+            for xy in routed.rect(ctx.protos, id).tiles() {
+                wagon_tiles.insert(xy);
+            }
+            continue;
+        }
+        if matches!(name, "straight-rail" | "curved-rail-a" | "curved-rail-b" | "half-diagonal-rail" | "locomotive") {
             continue;
         }
         for xy in routed.rect(ctx.protos, id).tiles() {
@@ -488,8 +863,10 @@ fn scale_live_logistics(
         }
     }
 
-    // Collect consumer rate per (requester_chest, item).
+    // Collect consumer rate and min craft buffer per (requester_chest, item), plus wagon chests.
     let mut req_rate: HashMap<(factorio_layout::EntityId, String), f64> = HashMap::new();
+    let mut req_min_craft: HashMap<(factorio_layout::EntityId, String), u32> = HashMap::new();
+    let mut wagon_chests: HashSet<factorio_layout::EntityId> = HashSet::new();
     for id in routed.ids() {
         let aname = ctx.protos.get(routed.proto(id)).name.as_str();
         if !matches!(aname, "inserter" | "fast-inserter" | "long-handed-inserter" | "bulk-inserter") {
@@ -497,6 +874,12 @@ fn scale_live_logistics(
         }
         let (ax, ay) = routed.pos(id);
         let (pick, drop) = inserter_pickup_drop(aname, ax, ay, routed.dir(id));
+        if wagon_tiles.contains(&pick) {
+            if let Some(&dst) = tile_ent.get(&drop) {
+                wagon_chests.insert(dst);
+            }
+            continue;
+        }
         let (Some(&src), Some(&dst)) = (tile_ent.get(&pick), tile_ent.get(&drop)) else {
             continue;
         };
@@ -506,26 +889,41 @@ fn scale_live_logistics(
         if ctx.protos.get(routed.proto(dst)).role != Role::Machine {
             continue;
         }
+        let r_ings: HashMap<&str, f64> = routed
+            .recipe(dst)
+            .and_then(|rid| ctx.recipes.get(rid))
+            .map(|rd| rd.ingredients.iter().map(|(n, a)| (n.as_str(), *a)).collect())
+            .unwrap_or_default();
         for (item, _) in &routed.logistics(src).requests {
             if let Some(&rate) = consumer_ips.get(&(dst, item.as_str())) {
                 *req_rate.entry((src, item.clone())).or_default() += rate;
+            }
+            if let Some(&amt) = r_ings.get(item.as_str()) {
+                let e = req_min_craft.entry((src, item.clone())).or_default();
+                *e = (*e).max((amt * 3.5).ceil() as u32);
             }
         }
     }
 
     for id in routed.ids().collect::<Vec<_>>() {
-        if !matches!(ctx.protos.get(routed.proto(id)).name.as_str(), "requester-chest" | "buffer-chest") {
+        let name = ctx.protos.get(routed.proto(id)).name.as_str();
+        if name == "passive-provider-chest" && !wagon_chests.contains(&id) {
+            routed.logistics_mut(id).bar = Some(1);
+            continue;
+        }
+        if !matches!(name, "requester-chest" | "buffer-chest") {
             continue;
         }
         let mut reqs = routed.logistics(id).requests.clone();
         let mut changed = false;
         for (item, count) in &mut reqs {
             let rate = req_rate.get(&(id, item.clone())).copied().unwrap_or(0.0);
+            let min_c = req_min_craft.get(&(id, item.clone())).copied().unwrap_or(0);
             let want = if item.ends_with("-science-pack") {
-                (*count).max(8)
+                (*count).max(10)
             } else {
-                let buffered = (rate * 12.0).ceil() as u32;
-                (*count).max(buffered).clamp(2, 400)
+                let buffered = (rate * 18.0).ceil() as u32;
+                (*count).max(buffered).max(min_c).clamp(6, 500)
             };
             if want > *count {
                 *count = want;
@@ -537,12 +935,13 @@ fn scale_live_logistics(
         }
     }
 
-    // Scale roboport robot counts cleanly for higher-SPM stamps (still <= 200 per port).
+    // Balance robots per roboport cleanly (35..=75) to match 4-pad charging physics.
     if !roboports.is_empty() {
-        let desired_total = (total_ips * 4.5).ceil() as u32;
-        let per_port = ((desired_total + roboports.len() as u32 - 1) / roboports.len() as u32).clamp(50, 200);
+        let desired_total = (total_ips * 2.8).ceil().max(80.0) as u32;
+        let per_port = ((desired_total + roboports.len() as u32 - 1) / roboports.len() as u32).clamp(35, 75);
         for rp in roboports {
             routed.logistics_mut(rp).robots = per_port;
         }
     }
+    total_ips
 }

@@ -1,6 +1,7 @@
 //! Blank-canvas anytime MOME + LNS optimizer. Threads pull parents from a shared
 //! archive, apply bandit-chosen operators, realize/route/verify, and insert elites.
 pub mod archive;
+pub mod dreamplace;
 pub mod genome;
 pub mod metal_search;
 pub mod operators;
@@ -80,12 +81,26 @@ pub fn run(ctx: &Ctx<'_>, cfg: &Config, mut archive: Archive) -> Archive {
                     let (parent, other, empty) = {
                         let a = shared.lock().unwrap();
                         let all: Vec<&Elite> = a.all().collect();
-                        let pick = |rng: &mut ChaCha8Rng| (!all.is_empty()).then(|| all[rng.gen_range(0..all.len())].genome.clone());
-                        (pick(&mut rng), pick(&mut rng), all.len() < 4)
+                        let front: Vec<&Elite> = a.global();
+                        let pick_any = |rng: &mut ChaCha8Rng| (!all.is_empty()).then(|| all[rng.gen_range(0..all.len())].genome.clone());
+                        let pick_front = |rng: &mut ChaCha8Rng| {
+                            if front.is_empty() {
+                                return pick_any(rng);
+                            }
+                            // 40% direct corner exploitation, 60% uniform over global Pareto front.
+                            if rng.gen_bool(0.40) {
+                                let k = rng.gen_range(0..3);
+                                front.iter().max_by(|x, y| x.obj[k].total_cmp(&y.obj[k])).map(|e| e.genome.clone())
+                            } else {
+                                Some(front[rng.gen_range(0..front.len())].genome.clone())
+                            }
+                        };
+                        let p = if rng.gen_bool(0.50) { pick_front(&mut rng) } else { pick_any(&mut rng) };
+                        (p, pick_any(&mut rng), all.len() < 5)
                     };
-                    // Keep cold-start seeding alive (5%) so new regimes keep arriving.
-                    let (mut g, op) = if empty || parent.is_none() || rng.gen_bool(0.05) {
-                        (operators::seed_genome(ctx, (n % 4) as usize, &mut rng), None)
+                    // Keep cold-start seeding alive (6%) across all 5 regimes so new corners keep arriving.
+                    let (mut g, op) = if empty || parent.is_none() || rng.gen_bool(0.06) {
+                        (operators::seed_genome(ctx, (n % 5) as usize, &mut rng), None)
                     } else {
                         let mut g = parent.unwrap();
                         let op = bandit.lock().unwrap().pick(&mut rng);
@@ -102,13 +117,13 @@ pub fn run(ctx: &Ctx<'_>, cfg: &Config, mut archive: Archive) -> Archive {
                     };
                     let mut gpu = 0;
                     let mut improved = (false, false);
-                    if grade.valid {
+                    let live_ok = |gr: &crate::synth::FactoryGrade| gr.valid && gr.bot_charging_utilization <= 0.42;
+                    if live_ok(&grade) {
                         improved = shared.lock().unwrap().insert(Elite::from_grade(g.clone(), &grade));
-                        // Metal polish: module swap on the routed layout, then re-verify.
-                        if rng.gen_bool(0.4) {
+                        // Metal polish: alternate layout-level beacon search and module swaps.
+                        if rng.gen_bool(0.45) {
                             let mut g2 = g.clone();
-                            // Alternate the layout-level beacon search and the module swap kernel.
-                            let (k, used) = if rng.gen_bool(0.6) {
+                            let (k, used) = if rng.gen_bool(0.65) {
                                 beacons.polish(ctx, &mut g2, &routed, &mut rng)
                             } else {
                                 accel.polish(ctx, &mut g2, &routed)
@@ -116,7 +131,7 @@ pub fn run(ctx: &Ctx<'_>, cfg: &Config, mut archive: Archive) -> Archive {
                             if used { gpu = k; }
                             if g2 != g {
                                 if let Some((_, gr2)) = realize::evaluate(&mut g2, ctx, "polish") {
-                                    if gr2.valid {
+                                    if live_ok(&gr2) {
                                         let r = shared.lock().unwrap().insert(Elite::from_grade(g2, &gr2));
                                         improved = (improved.0 || r.0, improved.1 || r.1);
                                     }

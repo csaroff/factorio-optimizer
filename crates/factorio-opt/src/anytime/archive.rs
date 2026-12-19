@@ -10,7 +10,7 @@ use crate::synth::{dominates_3d, normalized_hypervolume_3d, pareto_indices_3d, F
 
 /// Same reference scale as `grade_synth` so RefHV is apples-to-apples.
 pub const REF_SCALE: [f64; 3] = [30.0, 1000.0, 3000.0];
-const CELL_CAP: usize = 6;
+const CELL_CAP: usize = 10;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Elite {
@@ -49,6 +49,10 @@ impl Elite {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Archive {
     pub cells: BTreeMap<String, Vec<Elite>>,
+    /// Protected unbounded global 3D Pareto front so RefHV is strictly non-decreasing
+    /// and extreme corner specialists are never evicted by per-cell caps.
+    #[serde(default)]
+    pub global_front: Vec<Elite>,
     pub evals: u64,
     pub valid: u64,
     pub gpu_evals: u64,
@@ -60,24 +64,37 @@ fn key(d: (u8, u8, u8)) -> String {
 }
 
 impl Archive {
-    /// Insert if non-dominated within its cell. Returns (cell_improved, global_improved).
+    /// Insert if non-dominated within its cell or the global front.
+    /// Returns (cell_improved, global_improved).
     pub fn insert(&mut self, e: Elite) -> (bool, bool) {
         if !e.obj.iter().all(|v| v.is_finite() && *v > 0.0) {
             return (false, false);
         }
-        let global_new = !self.global().iter().any(|o| dominates_3d(o.obj, e.obj) || o.obj == e.obj);
+        let global_new = !self.global_front.iter().any(|o| dominates_3d(o.obj, e.obj) || o.obj == e.obj);
+        if global_new {
+            self.global_front.retain(|o| !dominates_3d(e.obj, o.obj));
+            self.global_front.push(e.clone());
+        }
         let cell = self.cells.entry(key(e.descriptor())).or_default();
         if cell.iter().any(|o| dominates_3d(o.obj, e.obj) || o.obj == e.obj) {
-            return (false, false);
+            return (false, global_new);
         }
         cell.retain(|o| !dominates_3d(e.obj, o.obj));
         cell.push(e);
         if cell.len() > CELL_CAP {
-            // Drop the point with the smallest sum of normalized objectives.
-            let i = (0..cell.len())
+            // Protect per-cell extreme corners along all 3 objectives before pruning.
+            let mut protected = [0usize; 3];
+            for k in 0..3 {
+                protected[k] = (0..cell.len())
+                    .max_by(|&a, &b| cell[a].obj[k].total_cmp(&cell[b].obj[k]))
+                    .unwrap();
+            }
+            if let Some(i) = (0..cell.len())
+                .filter(|idx| !protected.contains(idx))
                 .min_by(|&a, &b| score(&cell[a]).total_cmp(&score(&cell[b])))
-                .unwrap();
-            cell.remove(i);
+            {
+                cell.remove(i);
+            }
         }
         (true, global_new)
     }
@@ -87,6 +104,9 @@ impl Archive {
     }
 
     pub fn global(&self) -> Vec<&Elite> {
+        if !self.global_front.is_empty() {
+            return self.global_front.iter().collect();
+        }
         let all: Vec<&Elite> = self.all().collect();
         let pts: Vec<[f64; 3]> = all.iter().map(|e| e.obj).collect();
         pareto_indices_3d(&pts).into_iter().map(|i| all[i]).collect()
@@ -99,7 +119,7 @@ impl Archive {
 
     pub fn best(&self) -> [f64; 3] {
         let mut b = [0.0f64; 3];
-        for e in self.all() {
+        for e in self.global().into_iter().chain(self.all()) {
             for k in 0..3 {
                 b[k] = b[k].max(e.obj[k]);
             }

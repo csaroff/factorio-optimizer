@@ -13,8 +13,18 @@ use super::realize::{footprint, machine_proto, Ctx};
 use crate::synth::{EXTERNAL_SOLID_INPUTS, PRODUCED_SCIENCE_PACKS};
 
 pub const OPS: &[&str] = &[
-    "add_bottleneck", "prune_surplus", "move", "colocate", "lns_window", "compact",
-    "station", "track", "cargo", "beacon", "modules", "transport", "crossover",
+    "add_bottleneck", "prune_surplus", "rebalance", "move", "colocate", "lns_window", "compact",
+    "dreamplace", "eff_power", "station", "track", "cargo", "beacon", "modules", "transport", "focus", "crossover",
+];
+
+/// Shared intermediate and oil recipes that need capacity headroom so surplus science-pack
+/// assemblers do not starve sibling pack branches during live Factorio warmup.
+const HEADROOM_RECIPES: &[&str] = &[
+    "copper-cable", "electronic-circuit", "advanced-circuit", "processing-unit",
+    "plastic-bar", "sulfur", "sulfuric-acid", "advanced-oil-processing",
+    "heavy-oil-cracking", "light-oil-cracking", "iron-gear-wheel", "stone-brick",
+    "iron-stick", "rail", "battery", "engine-unit", "electric-engine-unit",
+    "low-density-structure", "flying-robot-frame", "productivity-module", "electric-furnace",
 ];
 
 /// Recipes needed to make every produced science pack from external inputs,
@@ -77,11 +87,7 @@ fn sizing_layout(ctx: &Ctx<'_>, machines: &[MachineGene]) -> Layout {
         let mods: Vec<u8> = if prod {
             vec![prod2; slots]
         } else {
-            match m.modules {
-                ModuleChoice::Speed => vec![p.module_id("speed-module-2").unwrap(); slots],
-                ModuleChoice::Efficiency => vec![p.module_id("efficiency-module-2").unwrap(); slots],
-                ModuleChoice::Empty => vec![],
-            }
+            super::realize::module_ids(p, m.modules, slots)
         };
         let mut spec = EntitySpec::new(pid, x, y, 0).with_modules(&mods);
         if let Some(r) = &m.recipe {
@@ -112,6 +118,31 @@ pub fn size_fleet(ctx: &Ctx<'_>, target_spm: f64, nonprod: ModuleChoice, rng: &m
         let choice = pick.choose(rng).cloned();
         let recipe = if lab_bound { None } else { choice };
         ms.push(MachineGene { x: 0, y: 0, dir: 0, recipe, modules: nonprod, dock: 0 });
+    }
+    // Live-parity headroom pass: add up to 8 headroom machines on the tightest shared
+    // intermediates/oil (util > 0.94) so surplus science-pack branches cannot starve utility/prod packs.
+    for _ in 0..8 {
+        let Some((_, util)) = lp_report(&sizing_layout(ctx, &ms), ctx) else { break };
+        let tight = HEADROOM_RECIPES
+            .iter()
+            .filter_map(|&r| util.get(r).map(|(u, _)| (r, *u)))
+            .filter(|&(_, u)| u > 0.94)
+            .max_by(|a, b| a.1.total_cmp(&b.1));
+        let Some((r, _)) = tight else { break };
+        ms.push(MachineGene { x: 0, y: 0, dir: 0, recipe: Some(r.to_owned()), modules: nonprod, dock: 0 });
+    }
+    // Prune any grossly over-built science pack so it doesn't hoard shared circuits.
+    if let Some((_, util)) = lp_report(&sizing_layout(ctx, &ms), ctx) {
+        for &pk in PRODUCED_SCIENCE_PACKS {
+            if util.get(pk).map_or(false, |(u, _)| *u < 0.62) {
+                let cnt = ms.iter().filter(|m| m.recipe.as_deref() == Some(pk)).count();
+                if cnt > 1 {
+                    if let Some(idx) = ms.iter().rposition(|m| m.recipe.as_deref() == Some(pk)) {
+                        ms.remove(idx);
+                    }
+                }
+            }
+        }
     }
     ms
 }
@@ -151,39 +182,87 @@ fn recipe_homes(ctx: &Ctx<'_>, g: &FactoryGenome, rng: &mut ChaCha8Rng) -> BTree
 pub fn default_station(ctx: &Ctx<'_>, track_idx: usize, x: i32, kind: StationKind) -> StationGene {
     let _ = ctx;
     let c = |i: &str, w| CargoGene { item: i.into(), weight: w };
+    let arms = if kind == StationKind::PullOffSiding { (8, 5) } else { (5, 4) };
     StationGene {
         track_idx,
         x,
         kind,
-        w1_cargo: vec![c("iron-plate", 70), c("copper-plate", 100), c("steel-plate", 20)],
-        w2_cargo: vec![c("coal", 100), c("stone", 100), c("space-science-pack", 100)],
-        arms: (5, 3),
+        w1_cargo: vec![c("iron-plate", 90), c("copper-plate", 100)],
+        w2_cargo: vec![c("stone", 60), c("coal", 50), c("steel-plate", 30), c("space-science-pack", 16)],
+        arms,
     }
 }
 
-/// Blank-canvas seed for one regime (0 = efficiency / unbeaconed, 1 = DI/belt hybrid,
-/// 2 = moderate beacons, 3 = dense beacons).
-pub fn seed_genome(ctx: &Ctx<'_>, regime: usize, rng: &mut ChaCha8Rng) -> FactoryGenome {
-    let target = match regime {
-        0 => rng.gen_range(32.0..45.0),
-        1 => rng.gen_range(32.0..55.0),
-        2 => rng.gen_range(35.0..70.0),
-        _ => rng.gen_range(40.0..90.0),
+/// Specialized two-station cargo split: dedicated iron+copper metals station and a
+/// secondary station for stone, coal, steel, and space science packs.
+pub fn split_stations(
+    track0: usize,
+    x0: i32,
+    track1: usize,
+    x1: i32,
+    kind0: StationKind,
+    kind1: StationKind,
+) -> (StationGene, StationGene) {
+    let c = |i: &str, w| CargoGene { item: i.into(), weight: w };
+    let s0 = StationGene {
+        track_idx: track0,
+        x: x0,
+        kind: kind0,
+        w1_cargo: vec![c("copper-plate", 100)],
+        w2_cargo: vec![c("iron-plate", 100)],
+        arms: if kind0 == StationKind::PullOffSiding { (8, 8) } else { (5, 5) },
     };
-    let nonprod = match regime {
+    let s1 = StationGene {
+        track_idx: track1,
+        x: x1,
+        kind: kind1,
+        w1_cargo: vec![c("stone", 60), c("coal", 50)],
+        w2_cargo: vec![c("steel-plate", 40), c("space-science-pack", 16)],
+        arms: if kind1 == StationKind::PullOffSiding { (6, 4) } else { (5, 4) },
+    };
+    (s0, s1)
+}
+
+/// Blank-canvas seed across 5 diverse regimes:
+/// 0 = efficiency-beacon ultra-low-power (SPM/GW > 450+),
+/// 1 = mixed SpeedEff power-density sweet spot,
+/// 2 = compact DI/UPS focus,
+/// 3 = high-density shared speed beacons,
+/// 4 = high-SPM twin-station scale.
+pub fn seed_genome(ctx: &Ctx<'_>, regime: usize, rng: &mut ChaCha8Rng) -> FactoryGenome {
+    let reg = regime % 5;
+    // Unbeaconed LP target: beaconed regimes (2/3/4) multiply machine speed by 2-3x, so
+    // a 22-45 unbeaconed fleet produces 55-140 SPM once speed beacons are placed.
+    let target = match reg {
+        0 => rng.gen_range(32.0..44.0),
+        1 => rng.gen_range(26.0..42.0),
+        2 => rng.gen_range(22.0..38.0),
+        3 => rng.gen_range(24.0..42.0),
+        _ => rng.gen_range(34.0..54.0),
+    };
+    let nonprod = match reg {
         0 => ModuleChoice::Efficiency,
-        1 => *[ModuleChoice::Speed, ModuleChoice::Efficiency, ModuleChoice::Empty].choose(rng).unwrap(),
+        1 => *[ModuleChoice::Efficiency, ModuleChoice::SpeedEff].choose(rng).unwrap(),
+        2 => *[ModuleChoice::Speed, ModuleChoice::Efficiency, ModuleChoice::SpeedEff].choose(rng).unwrap(),
         _ => ModuleChoice::Speed,
     };
     let mut machines = size_fleet(ctx, target, nonprod, rng);
-    let spacing = rng.gen_range(1..=3);
+    let spacing = match reg { 0 | 2 | 3 => rng.gen_range(0..=2), _ => rng.gen_range(1..=2) };
     let area: i32 = machines.iter().map(|m| { let s = footprint(ctx, m.recipe.as_deref()); (s + spacing) * (s + spacing + 3) }).sum();
-    let bcn_density = match regime { 0 => 0.0, 1 => rng.gen_range(0.0..0.2), 2 => rng.gen_range(0.3..0.7), _ => rng.gen_range(0.8..1.6) };
-    let area = (area as f64 * (rng.gen_range(0.85..1.3) + bcn_density * 0.5)) as i32 + 1200;
-    let aspect = rng.gen_range(0.7..1.5);
+    let bcn_density = match reg {
+        // Efficiency-2 beacons need 4-6 beacons hitting each prod2 machine (shared by 6-8
+        // machines) to push past 420-500+ SPM/GW under Factorio 2.1's 1/sqrt(n) scaling.
+        0 => rng.gen_range(0.80..1.35),
+        1 => rng.gen_range(0.55..1.05),
+        2 => rng.gen_range(0.45..0.90),
+        3 => rng.gen_range(0.70..1.35),
+        _ => rng.gen_range(0.75..1.35),
+    };
+    let area = (area as f64 * (rng.gen_range(1.0..1.35) + bcn_density * 0.5)) as i32 + 1800;
+    let aspect = rng.gen_range(0.75..1.45);
     let width = ((area as f64 * aspect).sqrt() as i32).clamp(96, 158);
-    let height = (area / width).clamp(64, 142);
-    let two = width >= 140 && rng.gen_bool(0.5);
+    let height = (area / width).clamp(72, 148);
+    let two = reg == 4 || (width >= 140 && rng.gen_bool(0.4));
     let mut g = FactoryGenome {
         width,
         height,
@@ -193,21 +272,31 @@ pub fn seed_genome(ctx: &Ctx<'_>, regime: usize, rng: &mut ChaCha8Rng) -> Factor
         beacons: vec![],
         spacing,
         beacon_clear: 2,
-        allow_di: regime == 1 || rng.gen_bool(0.3),
-        allow_belts: regime == 1 || rng.gen_bool(0.2),
-        focus: match regime { 0 => [0.1, 0.8, 0.1], 1 => [0.2, 0.3, 0.5], 2 => [0.5, 0.25, 0.25], _ => [0.8, 0.1, 0.1] },
+        allow_di: matches!(reg, 1 | 2 | 3) || rng.gen_bool(0.4),
+        allow_belts: reg == 2 || rng.gen_bool(0.2),
+        focus: match reg {
+            0 => [0.05, 0.90, 0.05],
+            1 => [0.25, 0.55, 0.20],
+            2 => [0.20, 0.15, 0.65],
+            3 => [0.75, 0.10, 0.15],
+            _ => [0.60, 0.15, 0.25],
+        },
     };
-    let ty = ((rng.gen_range(6..(height / 3).max(7))) / 2) * 2;
+    let ty = ((rng.gen_range(8..(height / 4).max(10))) / 2) * 2;
     g.tracks.push(ty);
-    let kind = if rng.gen_bool(0.6) { StationKind::PullOffSiding } else { StationKind::DirectThrough };
+    let kind = if reg == 2 && rng.gen_bool(0.3) { StationKind::DirectThrough } else { StationKind::PullOffSiding };
     let span = if kind == StationKind::PullOffSiding { 68 } else { 26 };
-    g.stations.push(default_station(ctx, 0, rng.gen_range(2..=(width - span - 4).max(3)), kind));
     if two {
-        // Second station on its own track; split cargo by item so each wagon is specialized.
-        let ty2 = ty + rng.gen_range(14..30);
+        let ty2 = (ty + rng.gen_range(12..22)).min(height - 14);
         g.tracks.push(ty2);
-        g.stations.push(default_station(ctx, 1, rng.gen_range(2..=(width - 72).max(3)), StationKind::PullOffSiding));
-        g.height += 16;
+        let x0 = rng.gen_range(2..=(width - 72).max(3));
+        let x1 = rng.gen_range(2..=(width - 72).max(3));
+        let (s0, s1) = split_stations(0, x0, 1, x1, StationKind::PullOffSiding, StationKind::PullOffSiding);
+        g.stations.push(s0);
+        g.stations.push(s1);
+        g.height = (g.height + 12).min(158);
+    } else {
+        g.stations.push(default_station(ctx, 0, rng.gen_range(2..=(width - span - 4).max(3)), kind));
     }
     let homes = recipe_homes(ctx, &g, rng);
     for m in &mut machines {
@@ -219,13 +308,22 @@ pub fn seed_genome(ctx: &Ctx<'_>, regime: usize, rng: &mut ChaCha8Rng) -> Factor
     // Labs and pack assemblers near the centre-ish; keep order deterministic.
     machines.sort_by_key(|m| (m.recipe.is_none(), m.recipe.clone()));
     let n_beacons = (machines.len() as f64 * bcn_density) as usize;
-    let bmod = if regime == 0 { ModuleChoice::Efficiency } else { ModuleChoice::Speed };
     for _ in 0..n_beacons {
         let m = machines.choose(rng).unwrap();
+        let bmod = match reg {
+            0 => ModuleChoice::Efficiency,
+            1 => *[ModuleChoice::Efficiency, ModuleChoice::SpeedEff, ModuleChoice::Speed].choose(rng).unwrap(),
+            _ => ModuleChoice::Speed,
+        };
         g.beacons.push(BeaconGene { x: m.x + rng.gen_range(-6..=8), y: m.y + rng.gen_range(-6..=8), modules: bmod });
     }
     g.machines = machines;
     g.normalize();
+    // Apply differentiable DREAMPlace continuous placement on 75% of cold-start seeds to
+    // co-locate flow-coupled chains and crystallize high-sharing beacon islands cleanly.
+    if rng.gen_bool(0.75) {
+        super::dreamplace::optimize_genome(&mut g, ctx, 80, rng);
+    }
     g
 }
 
@@ -274,6 +372,43 @@ pub fn mutate(
                     }
                 }
             }
+        }
+        "rebalance" => {
+            if let Some(u) = util {
+                // Add headroom to the tightest shared intermediate or oil recipe.
+                if let Some((&r, _)) = HEADROOM_RECIPES
+                    .iter()
+                    .filter_map(|r| u.get(*r).map(|(x, _)| (r, *x)))
+                    .filter(|&(_, x)| x > 0.90)
+                    .max_by(|a, b| a.1.total_cmp(&b.1))
+                {
+                    let near: Vec<_> = g.machines.iter().filter(|m| m.recipe.as_deref() == Some(r)).collect();
+                    let (x, y, modules) = near.choose(rng).map(|m| (m.x, m.y, m.modules)).unwrap_or((g.width / 2, g.height / 2, ModuleChoice::Speed));
+                    g.machines.push(MachineGene { x: x + rng.gen_range(-6..=6), y: y + rng.gen_range(-6..=6), dir: 0, recipe: Some(r.to_owned()), modules, dock: [0, 8][rng.gen_range(0..2)] });
+                }
+                // Trim grossly over-built science pack assemblers that hoard circuits.
+                for &pk in PRODUCED_SCIENCE_PACKS {
+                    if u.get(pk).map_or(false, |(x, _)| *x < 0.60) {
+                        let cnt = g.machines.iter().filter(|m| m.recipe.as_deref() == Some(pk)).count();
+                        if cnt > 1 {
+                            if let Some(idx) = g.machines.iter().rposition(|m| m.recipe.as_deref() == Some(pk)) {
+                                g.machines.remove(idx);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        "focus" => {
+            g.focus = *[
+                [0.85, 0.08, 0.07],
+                [0.06, 0.88, 0.06],
+                [0.10, 0.10, 0.80],
+                [0.45, 0.45, 0.10],
+                [0.45, 0.10, 0.45],
+            ]
+            .choose(rng)
+            .unwrap();
         }
         "move" => {
             for _ in 0..rng.gen_range(1..6) {
@@ -331,22 +466,37 @@ pub fn mutate(
             // both share one 3-tile alley; `gap` free rows between pairs host beacons.
             let cols = (idx.len() as f64).sqrt().ceil().max(1.0) as i32;
             let step = 3 + g.spacing;
-            let gap = rng.gen_range(0..=4);
+            let gap = if rng.gen_bool(0.55) { 3 } else { rng.gen_range(0..=4) };
             for (n, &i) in idx.iter().enumerate() {
                 let row = n as i32 / cols;
                 g.machines[i].x = x0 + (n as i32 % cols) * step;
                 g.machines[i].y = y0 + (row / 2) * (9 + gap) + (row % 2) * 6;
                 g.machines[i].dock = if row % 2 == 0 { 8 } else { 0 };
             }
+            let n_pairs = ((idx.len() as i32 + cols - 1) / cols + 1) / 2;
+            let mut bi = 0i32;
             for b in g.beacons.iter_mut().filter(|b| inside(b.x, b.y)) {
-                b.x = x0 + rng.gen_range(0..k);
-                b.y = y0 + rng.gen_range(0..k);
+                if gap == 3 && n_pairs > 0 {
+                    // Seat beacons directly in the 3-tile shared channels between row pairs.
+                    let strip = bi % n_pairs.max(1);
+                    let col = bi / n_pairs.max(1);
+                    b.x = x0 + col * 3;
+                    b.y = y0 + strip * 12 + 9;
+                    bi += 1;
+                } else {
+                    b.x = x0 + rng.gen_range(0..k);
+                    b.y = y0 + rng.gen_range(0..k);
+                }
             }
         }
         "compact" => {
-            // Shrink the bounding box: squeeze coordinates toward the origin and trim dims.
-            let f = rng.gen_range(0.88..0.97);
+            // Shrink the bounding box: squeeze coordinates toward the origin, tighten
+            // spacing toward flush (0), and trim dims.
+            let f = rng.gen_range(0.86..0.96);
             let axis_x = rng.gen_bool(0.5);
+            if rng.gen_bool(0.4) {
+                g.spacing = g.spacing.saturating_sub(1);
+            }
             for m in &mut g.machines {
                 if axis_x { m.x = (m.x as f64 * f) as i32 } else { m.y = (m.y as f64 * f) as i32 }
             }
@@ -359,6 +509,31 @@ pub fn mutate(
             } else {
                 g.height = (g.height as f64 * f) as i32;
                 for t in &mut g.tracks { *t = (*t as f64 * f) as i32; }
+            }
+        }
+        "dreamplace" => {
+            // Global continuous re-organization via differentiable homotopy placement.
+            if rng.gen_bool(0.35) {
+                g.spacing = g.spacing.saturating_sub(1);
+            }
+            super::dreamplace::optimize_genome(g, ctx, 75, rng);
+        }
+        "eff_power" => {
+            // Specialize any high-sharing layout toward the ultra-low-power SPM/GW corner
+            // using Efficiency-2 / SpeedEff beacons and Efficiency-2 non-prod machines.
+            // Keep a fraction of SpeedEff/Speed beacons on smaller fleets so SPM stays >= 30.
+            g.focus = [0.05, 0.90, 0.05];
+            for m in &mut g.machines {
+                m.modules = ModuleChoice::Efficiency;
+            }
+            let pure_ok = g.machines.len() >= 135;
+            let mode = rng.gen_range(0..3);
+            for b in &mut g.beacons {
+                b.modules = match mode {
+                    0 if pure_ok => ModuleChoice::Efficiency,
+                    0 | 1 => if rng.gen_bool(0.75) { ModuleChoice::Efficiency } else { ModuleChoice::SpeedEff },
+                    _ => if rng.gen_bool(0.65) { ModuleChoice::Efficiency } else { ModuleChoice::Speed },
+                };
             }
         }
         "station" => {
@@ -432,13 +607,13 @@ pub fn mutate(
             }
             _ if !g.beacons.is_empty() => {
                 let i = rng.gen_range(0..g.beacons.len());
-                g.beacons[i].modules = *[ModuleChoice::Speed, ModuleChoice::Efficiency, ModuleChoice::Empty].choose(rng).unwrap();
+                g.beacons[i].modules = *[ModuleChoice::Speed, ModuleChoice::Efficiency, ModuleChoice::SpeedEff, ModuleChoice::Empty].choose(rng).unwrap();
             }
             _ => {}
         },
         "modules" => {
             // Re-module a whole recipe family (non-prod recipes only matter).
-            let choice = *[ModuleChoice::Speed, ModuleChoice::Efficiency, ModuleChoice::Empty].choose(rng).unwrap();
+            let choice = *[ModuleChoice::Speed, ModuleChoice::Efficiency, ModuleChoice::SpeedEff, ModuleChoice::Empty].choose(rng).unwrap();
             let i = rng.gen_range(0..g.machines.len());
             let r = g.machines[i].recipe.clone();
             for m in g.machines.iter_mut().filter(|m| m.recipe == r) {

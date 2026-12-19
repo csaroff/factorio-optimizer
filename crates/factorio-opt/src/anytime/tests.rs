@@ -1,4 +1,4 @@
-use rand::SeedableRng;
+use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
 use super::genome::StationKind;
@@ -140,4 +140,110 @@ fn dock_strips_allow_flush_neighbours_and_shared_alleys() {
     let (a2, c2) = realize::strip_rows(10, 16, 3, 0);
     assert_eq!(c2.1, c.1);
     assert_ne!(a2.1, a.1);
+}
+
+/// Every seeded regime should yield verifier-valid factories at a healthy hit rate.
+#[test]
+fn seeded_regimes_produce_valid_factories() {
+    let (catalog, protos, recipes) = setup();
+    let c = ctx(&catalog, &protos, &recipes);
+    let mut rng = ChaCha8Rng::seed_from_u64(42);
+    let mut valid = 0;
+    let mut reasons = std::collections::BTreeMap::<String, usize>::new();
+    for i in 0..20 {
+        let mut g = operators::seed_genome(&c, i % 5, &mut rng);
+        match realize::evaluate(&mut g, &c, "seed") {
+            None => *reasons.entry("realize_none".into()).or_default() += 1,
+            Some((_, gr)) => {
+                if gr.valid {
+                    valid += 1;
+                } else {
+                    for v in gr.violations {
+                        *reasons.entry(v).or_default() += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(valid >= 6, "only {valid}/20 seeds valid; reasons={reasons:?}");
+}
+
+/// Analytical gradients of `dreamplace::ContinuousProblem::eval_and_grad` match centered
+/// finite differences across wirelength, smooth 9x9 beacon coupling, pairwise overlap,
+/// rail exclusion, and boundary walls.
+#[test]
+fn dreamplace_analytical_gradient_matches_finite_differences() {
+    let (catalog, protos, recipes) = setup();
+    let c = ctx(&catalog, &protos, &recipes);
+    let mut rng = ChaCha8Rng::seed_from_u64(19);
+    let mut g = operators::seed_genome(&c, 3, &mut rng);
+    // Trim to a compact representative subset so finite-differencing every coordinate is fast.
+    g.machines.truncate(16);
+    g.beacons.truncate(6);
+    g.normalize();
+    let prob = dreamplace::build_problem(&g, &c);
+    let n = prob.n_nodes();
+    let mut x: Vec<f64> = (0..n).map(|i| 15.0 + (i as f64 * 3.7) % (prob.width - 30.0)).collect();
+    let mut y: Vec<f64> = (0..n).map(|i| 12.0 + (i as f64 * 5.1) % (prob.height - 24.0)).collect();
+    let mut gx = vec![0.0; n];
+    let mut gy = vec![0.0; n];
+    let mut tmp_x = vec![0.0; n];
+    let mut tmp_y = vec![0.0; n];
+    let lambda = 4.0;
+    prob.eval_and_grad(&x, &y, lambda, &mut gx, &mut gy);
+    let h = 1e-5;
+    let mut max_rel = 0.0f64;
+    for i in 0..n {
+        let orig = x[i];
+        x[i] = orig + h;
+        let lp = prob.eval_and_grad(&x, &y, lambda, &mut tmp_x, &mut tmp_y);
+        x[i] = orig - h;
+        let lm = prob.eval_and_grad(&x, &y, lambda, &mut tmp_x, &mut tmp_y);
+        x[i] = orig;
+        let fd = (lp - lm) / (2.0 * h);
+        let err = (gx[i] - fd).abs() / (1.0 + fd.abs().max(gx[i].abs()));
+        max_rel = max_rel.max(err);
+
+        let orig = y[i];
+        y[i] = orig + h;
+        let lp = prob.eval_and_grad(&x, &y, lambda, &mut tmp_x, &mut tmp_y);
+        y[i] = orig - h;
+        let lm = prob.eval_and_grad(&x, &y, lambda, &mut tmp_x, &mut tmp_y);
+        y[i] = orig;
+        let fd = (lp - lm) / (2.0 * h);
+        let err = (gy[i] - fd).abs() / (1.0 + fd.abs().max(gy[i].abs()));
+        max_rel = max_rel.max(err);
+    }
+    assert!(max_rel < 1e-4, "max finite-difference gradient relative error = {max_rel}");
+}
+
+/// Starting from a scrambled random cloud, DREAMPlace homotopy placement cuts catalog
+/// flow wirelength and produces a valid realized factory.
+#[test]
+fn dreamplace_reduces_wirelength_from_scrambled_cloud() {
+    let (catalog, protos, recipes) = setup();
+    let c = ctx(&catalog, &protos, &recipes);
+    let mut rng = ChaCha8Rng::seed_from_u64(77);
+    let mut g = operators::seed_genome(&c, 2, &mut rng);
+    // Scramble every machine and beacon randomly across the canvas.
+    for m in &mut g.machines {
+        m.x = rng.gen_range(4..g.width - 8);
+        m.y = rng.gen_range(4..g.height - 8);
+    }
+    for b in &mut g.beacons {
+        b.x = rng.gen_range(4..g.width - 8);
+        b.y = rng.gen_range(4..g.height - 8);
+    }
+    let wire = |g: &genome::FactoryGenome| -> f64 {
+        let p = dreamplace::build_problem(g, &c);
+        p.edges
+            .iter()
+            .map(|&(u, v, w)| w * ((g.machines[u].x - g.machines[v].x) as f64).hypot((g.machines[u].y - g.machines[v].y) as f64))
+            .sum()
+    };
+    let before = wire(&g);
+    dreamplace::optimize_genome(&mut g, &c, 90, &mut rng);
+    let after = wire(&g);
+    assert!(after < before * 0.72, "expected DREAMPlace to cut wirelength: before={before:.1}, after={after:.1}");
+    assert!(realize::realize_base(&mut g, &c).is_some(), "DREAMPlace output should realize cleanly");
 }

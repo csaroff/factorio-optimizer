@@ -41,10 +41,13 @@ impl Accel {
         // map back by recipe id.
         let p = ctx.protos;
         let eff = |name: &str| p.modules[p.module_id(name).unwrap() as usize].effect;
+        let sp = eff("speed-module-2");
+        let ef = eff("efficiency-module-2");
         let choices = [
-            (ModuleChoice::Speed, eff("speed-module-2")),
-            (ModuleChoice::Efficiency, eff("efficiency-module-2")),
-            (ModuleChoice::Empty, Default::default()),
+            (ModuleChoice::Speed, sp.speed * 4, sp.consumption * 4),
+            (ModuleChoice::Efficiency, ef.speed * 4, ef.consumption * 4),
+            (ModuleChoice::SpeedEff, sp.speed * 2 + ef.speed * 2, sp.consumption * 2 + ef.consumption * 2),
+            (ModuleChoice::Empty, 0, 0),
         ];
         let k = FIXED_SCALE / 1000;
         let mut props = vec![Proposal::cached_eval()];
@@ -53,10 +56,9 @@ impl Accel {
             if m.own_prod_fixed != 0 {
                 continue;
             }
-            for (c, e) in &choices {
-                let slots = 4;
-                props.push(Proposal::machine_module_swap(mi as u32, e.speed * slots * k, e.consumption * slots * k, 0));
-                meta.push(Some((mi, *c)));
+            for &(c, sp_sum, co_sum) in &choices {
+                props.push(Proposal::machine_module_swap(mi as u32, sp_sum * k, co_sum * k, 0));
+                meta.push(Some((mi, c)));
             }
         }
         let (scores, gpu) = self.score(&base, &props);
@@ -144,10 +146,15 @@ impl BeaconSearch {
         }
         let fx = |n: &str| {
             let e = p.modules[p.module_id(n).unwrap() as usize].effect;
-            (2.0 * e.speed as f32 / 1000.0, 2.0 * e.consumption as f32 / 1000.0)
+            (e.speed as f32 / 1000.0, e.consumption as f32 / 1000.0)
         };
-        let (ss, sc) = fx("speed-module-2");
-        let (es, ec) = fx("efficiency-module-2");
+        let (s1, c1) = fx("speed-module-2");
+        let (e1, ce1) = fx("efficiency-module-2");
+        let beacon_mods = [
+            (ModuleChoice::Speed, BeaconBonuses::new(2.0 * s1, 0.0, 2.0 * c1)),
+            (ModuleChoice::Efficiency, BeaconBonuses::new(2.0 * e1, 0.0, 2.0 * ce1)),
+            (ModuleChoice::SpeedEff, BeaconBonuses::new(s1 + e1, 0.0, c1 + ce1)),
+        ];
         // Candidate sites: free 3x3 squares whose 9x9 supply box touches >= 2 machines.
         let mut sites = Vec::new();
         for y in 0..h - 2 {
@@ -163,21 +170,40 @@ impl BeaconSearch {
             }
         }
         sites.sort_by_key(|s| (std::cmp::Reverse(s.0), s.1));
-        sites.truncate(160);
+        sites.truncate(110);
+
+        #[derive(Clone, Copy)]
+        enum BMove {
+            Remove(usize),
+            Swap(usize, ModuleChoice),
+            Add(i32, i32, ModuleChoice),
+        }
         let mut cands = vec![base.clone()];
-        let mut meta: Vec<Option<(bool, i32, i32, usize, ModuleChoice)>> = vec![None];
+        let mut meta: Vec<Option<BMove>> = vec![None];
         for (i, b) in base.beacons.iter().enumerate() {
             let mut c = base.clone();
             c.beacons.remove(i);
             cands.push(c);
-            meta.push(Some((false, b.x as i32, b.y as i32, i, ModuleChoice::Empty)));
+            meta.push(Some(BMove::Remove(i)));
+            // Also evaluate swapping this beacon's module mix (Speed / Efficiency / SpeedEff).
+            if base.beacons.len() <= 80 || i % 2 == 0 {
+                for &(mc, bon) in &beacon_mods {
+                    let mut c = base.clone();
+                    c.beacons[i] = PackedBeacon::new(b.x, b.y, bon);
+                    cands.push(c);
+                    meta.push(Some(BMove::Swap(i, mc)));
+                }
+            }
         }
         for &(_, _, x, y) in &sites {
-            for (mc, s, c) in [(ModuleChoice::Speed, ss, sc), (ModuleChoice::Efficiency, es, ec)] {
+            for &(mc, bon) in &beacon_mods {
+                if cands.len() >= 512 {
+                    break;
+                }
                 let mut cand = base.clone();
-                cand.beacons.push(PackedBeacon::new(x as u16, y as u16, BeaconBonuses::new(s, 0.0, c)));
+                cand.beacons.push(PackedBeacon::new(x as u16, y as u16, bon));
                 cands.push(cand);
-                meta.push(Some((true, x, y, 0, mc)));
+                meta.push(Some(BMove::Add(x, y, mc)));
             }
         }
         if cands.len() > 512 {
@@ -196,36 +222,52 @@ impl BeaconSearch {
         let pw0 = s0.total_power_kw.max(1.0) as f64;
         // Scalarize: density wants weighted speed, power wants speed per kW, UPS wants
         // fewer entities (removals are mildly rewarded).
-        let val = |s: &factorio_metal::GpuScore, add: bool| {
+        let val = |s: &factorio_metal::GpuScore, mv: Option<BMove>| {
             if s.collision_pairs > s0.collision_pairs || s.unpowered_count > s0.unpowered_count + 1 {
                 return f64::NEG_INFINITY;
             }
             let ws = s.total_weighted_speed as f64 / ws0;
             let eff = (s.total_weighted_speed as f64 / s.total_power_kw.max(1.0) as f64) / (ws0 / pw0);
-            g.focus[0] * ws + g.focus[1] * eff + g.focus[2] * (ws + if add { -0.004 } else { 0.004 })
+            let ups_nudge = match mv {
+                Some(BMove::Add(..)) => -0.004,
+                Some(BMove::Remove(..)) => 0.004,
+                _ => 0.0,
+            };
+            g.focus[0] * ws + g.focus[1] * eff + g.focus[2] * (ws + ups_nudge)
         };
-        let v0 = val(&s0, false);
-        let mut ranked: Vec<(f64, usize)> = (1..scores.len()).map(|i| (val(&scores[i], meta[i].unwrap().0) - v0, i)).collect();
+        let v0 = val(&s0, None);
+        let mut ranked: Vec<(f64, usize)> = (1..scores.len()).map(|i| (val(&scores[i], meta[i]) - v0, i)).collect();
         ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
         let mut used: Vec<(i32, i32)> = Vec::new();
         let mut removed = Vec::new();
-        for &(dv, i) in ranked.iter().take(12) {
+        let mut swapped = std::collections::HashSet::new();
+        for &(dv, i) in ranked.iter().take(16) {
             if dv <= 1e-4 {
                 break;
             }
-            let (add, x, y, bi, mc) = meta[i].unwrap();
-            if add {
-                if used.iter().any(|&(ux, uy)| (ux - x).abs() < 3 && (uy - y).abs() < 3) {
-                    continue;
+            match meta[i].unwrap() {
+                BMove::Add(x, y, mc) => {
+                    if used.iter().any(|&(ux, uy)| (ux - x).abs() < 3 && (uy - y).abs() < 3) {
+                        continue;
+                    }
+                    used.push((x, y));
+                    g.beacons.push(super::genome::BeaconGene { x, y, modules: mc });
                 }
-                used.push((x, y));
-                g.beacons.push(super::genome::BeaconGene { x, y, modules: mc });
-            } else {
-                removed.push(bi);
+                BMove::Remove(bi) => {
+                    if swapped.insert(bi) {
+                        removed.push(bi);
+                    }
+                }
+                BMove::Swap(bi, mc) => {
+                    if swapped.insert(bi) {
+                        let (bx, by) = (base.beacons[bi].x as i32, base.beacons[bi].y as i32);
+                        if let Some(b) = g.beacons.iter_mut().find(|b| b.x == bx && b.y == by) {
+                            b.modules = mc;
+                        }
+                    }
+                }
             }
         }
-        // Removal indices refer to bridge order (= routed beacon order = surviving genes
-        // in placement order); map by position.
         for bi in removed {
             let (bx, by) = (base.beacons[bi].x as i32, base.beacons[bi].y as i32);
             if let Some(k) = g.beacons.iter().position(|b| b.x == bx && b.y == by) {
