@@ -565,6 +565,79 @@ fn adjacent_non_overlapping_roboports_not_connected() {
     );
 }
 
+/// Live 2x2 Factorio 2.1.25 runs show robot round-trips (loaded leg + empty dispatch +
+/// charging detour + non-nearest provider selection) draw ~3.2x the nearest-provider
+/// loaded hop energy, not 1.85x. A single roboport (2.0 MW charging) servicing 16 ips
+/// across a 30-tile hop saturates its 4 charging pads in live Factorio and must report
+/// charging_utilization >= 0.95 (rather than falsely looking uncongested at ~0.59).
+#[test]
+fn calibrated_robot_charging_catches_live_congested_stamp() {
+    let (catalog, protos, recipes) = load_original();
+    let mut l = Layout::new(90, 90);
+    let rp = l.insert(&protos, EntitySpec::new(protos.id("roboport").unwrap(), 42, 38, NORTH)).unwrap();
+    l.logistics_mut(rp).robots = 200;
+    let sub = protos.id("substation").unwrap();
+    for sx in [26, 42, 58] {
+        l.insert(&protos, EntitySpec::new(sub, sx, 44, NORTH)).unwrap();
+    }
+
+    let am3 = protos.id("assembling-machine-3").unwrap();
+    let prod = l
+        .insert(
+            &protos,
+            EntitySpec::new(am3, 24, 39, NORTH)
+                .with_recipe(recipes.id("copper-cable").unwrap())
+                .with_modules(&[protos.module_id("productivity-module-2").unwrap(); 4]),
+        )
+        .unwrap();
+    // Output chest at x=28, requester chest at x=58 -> 30-tile loaded hop inside one roboport.
+    l.insert(&protos, EntitySpec::new(protos.id("bulk-inserter").unwrap(), 27, 40, WEST)).unwrap();
+    l.insert(&protos, EntitySpec::new(protos.id("passive-provider-chest").unwrap(), 28, 40, NORTH)).unwrap();
+
+    let cons = l
+        .insert(
+            &protos,
+            EntitySpec::new(am3, 60, 39, NORTH)
+                .with_recipe(recipes.id("electronic-circuit").unwrap())
+                .with_modules(&[protos.module_id("productivity-module-2").unwrap(); 4]),
+        )
+        .unwrap();
+    let req = l.insert(&protos, EntitySpec::new(protos.id("requester-chest").unwrap(), 58, 40, NORTH)).unwrap();
+    l.logistics_mut(req).requests.push(("copper-cable".into(), 200));
+    l.insert(&protos, EntitySpec::new(protos.id("bulk-inserter").unwrap(), 59, 40, WEST)).unwrap();
+
+    let prob = RoutingProblem {
+        scenario_id: "calibrated_charging".into(),
+        description: String::new(),
+        base_layout: l.clone(),
+        fluid_demands: Vec::new(),
+        item_demands: vec![ItemFlowDemand {
+            name: "cable".into(),
+            item: "copper-cable".into(),
+            producers: vec![prod],
+            consumers: vec![cons],
+            required_ips: 16.0,
+            allowed: AllowedModes {
+                direct_insertion: false,
+                belts: false,
+                bots: true,
+            },
+        }],
+        require_internal_power: false,
+        require_roboport_gap: false,
+        catalog: &catalog,
+        protos: &protos,
+        recipes: &recipes,
+    };
+    let g = verify_factory_routes(&prob, &l, 0.0);
+    assert!(
+        g.bot_charging_utilization >= 0.95,
+        "16 ips over 30 tiles on 1 roboport saturates live Factorio charging pads, \
+         but verifier under-estimated utilization at {:.3}",
+        g.bot_charging_utilization
+    );
+}
+
 /// Ignored helper invoked by `harness/strangle_live.py` to export blueprints and
 /// Rust grades for the real 2x2 headless Factorio scorecard.
 #[test]
