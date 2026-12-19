@@ -264,7 +264,7 @@ fn place_rails(g: &FactoryGenome, ctx: &Ctx<'_>, layout: &mut Layout, grid: &mut
             }
         };
         let stop = layout.insert(p, EntitySpec::new(id("train-stop"), x + 22, y_rail + 2, 4)).unwrap();
-        layout.logistics_mut(stop).station = Some("Nauvis imports".into());
+        layout.logistics_mut(stop).station = Some(format!("Nauvis {}", s.w1_cargo.first().map_or("imports", |c| c.item.as_str())));
         for (dx, cargo, arms) in [(10, &s.w1_cargo, s.arms.0), (3, &s.w2_cargo, s.arms.1)] {
             if cargo.is_empty() {
                 return false;
@@ -614,7 +614,8 @@ fn allocate_wagon_slots_local(cargo: &[(String, u32)]) -> Vec<(&str, u32)> {
 /// Coupled 2x2 live train cadence check: models `control.lua`'s OR-departure condition
 /// (`T_empty = min_i cargo_i / demand_i`), shared 2x2 depot reload cycle
 /// (`2 * (max_i(T_empty * demand_i / depot_ips_i) + 5s) <= 0.92 * T_empty`), and
-/// mainline blocking on `DirectThrough` stops.
+/// mainline blocking when `k` `DirectThrough` stops share a mainline row (v2 single-item
+/// trains: 40 slots of one item per wagon, 10 depot bulk loaders per wagon).
 fn live_train_cadence_ok(
     layout: &Layout,
     ctx: &Ctx<'_>,
@@ -699,6 +700,7 @@ fn live_train_cadence_ok(
     // Per-station manifest: item -> (cargo_items, depot_ips, unload_ips).
     struct StationInfo {
         direct: bool,
+        row: i32,
         items: BTreeMap<String, (f64, f64, f64)>,
     }
     let mut stations: Vec<StationInfo> = Vec::new();
@@ -730,7 +732,7 @@ fn live_train_cadence_ok(
             }
         }
         if !items.is_empty() {
-            stations.push(StationInfo { direct, items });
+            stations.push(StationInfo { direct, row: ry, items });
         }
     }
     if stations.is_empty() {
@@ -745,6 +747,11 @@ fn live_train_cadence_ok(
         }
     }
 
+    // k direct stops sharing one mainline row block each other serially across the 2x2 grid.
+    let mut direct_k: HashMap<i32, usize> = HashMap::new();
+    for st in stations.iter().filter(|s| s.direct) {
+        *direct_k.entry(st.row).or_default() += 1;
+    }
     for st in &stations {
         let mut t_empty = f64::INFINITY;
         let mut assigned: Vec<(&str, f64, f64, f64, f64)> = Vec::new();
@@ -782,7 +789,8 @@ fn live_train_cadence_ok(
             return false;
         }
         // On a DirectThrough stop, stamp (0, gy) physically blocks stamp (1, gy) while parked.
-        if st.direct && 2.0 * (max_unload + STATION_SWAP_SECS) > 0.85 * t_empty {
+        let k = direct_k.get(&st.row).copied().unwrap_or(0) as f64;
+        if st.direct && 2.0 * k * (max_unload + STATION_SWAP_SECS) > 0.85 * t_empty {
             return false;
         }
     }

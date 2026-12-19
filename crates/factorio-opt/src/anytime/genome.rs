@@ -21,7 +21,8 @@ pub enum StationKind {
     DirectThrough,
 }
 
-/// One wagon cargo entry: external item and its slot weight (16..=100).
+/// One wagon cargo entry. Under the v2 contract each wagon holds exactly one entry and
+/// both wagons of a station hold the same item (weight is fixed at 100).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CargoGene {
     pub item: String,
@@ -89,8 +90,8 @@ impl FactoryGenome {
     /// Keep geometry legal-ish after arbitrary edits: even dims, tracks inside the
     /// stamp, stations referencing existing tracks, every wagon non-empty.
     pub fn normalize(&mut self) {
-        self.width = (self.width.clamp(74, 158) / 2) * 2;
-        self.height = (self.height.clamp(60, 158) / 2) * 2;
+        self.width = (self.width.clamp(74, 180) / 2) * 2;
+        self.height = (self.height.clamp(60, 180) / 2) * 2;
         self.spacing = self.spacing.clamp(0, 6);
         for m in &mut self.machines {
             m.dock = (m.dock / 4 % 4) * 4;
@@ -111,16 +112,11 @@ impl FactoryGenome {
             s.x = (s.x.max(0) / 2) * 2;
             let max_arms = if s.kind == StationKind::PullOffSiding { 10 } else { 5 };
             s.arms = (s.arms.0.clamp(1, max_arms), s.arms.1.clamp(1, max_arms));
-            for c in s.w1_cargo.iter_mut().chain(s.w2_cargo.iter_mut()) {
-                c.weight = c.weight.clamp(16, 100);
-            }
-            if s.w1_cargo.is_empty() && s.w2_cargo.len() > 1 {
-                let c = s.w2_cargo.pop().unwrap();
-                s.w1_cargo.push(c);
-            }
-            if s.w2_cargo.is_empty() && s.w1_cargo.len() > 1 {
-                let c = s.w1_cargo.pop().unwrap();
-                s.w2_cargo.push(c);
+            // v2 contract: both wagons of a station carry the same single item.
+            if let Some(c) = s.w1_cargo.first().or(s.w2_cargo.first()).cloned() {
+                let c = CargoGene { item: c.item, weight: 100 };
+                s.w1_cargo = vec![c.clone()];
+                s.w2_cargo = vec![c];
             }
         }
         // Drop tracks nobody uses (keeps realization free of orphan rails).

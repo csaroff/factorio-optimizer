@@ -41,16 +41,18 @@ fn genome_mutations_change_fleet_dims_and_rail_yard() {
     }
     assert!(pruned.machines.len() < grown.machines.len());
 
+    // Every required input keeps a dedicated single-item station through yard mutations.
+    let covered = |g: &genome::FactoryGenome| {
+        crate::synth::EXTERNAL_SOLID_INPUTS.iter().all(|it| g.stations.iter().any(|s| s.w1_cargo[0].item == *it && s.w2_cargo[0].item == *it))
+    };
+    assert!(covered(&g0));
     let mut yard = g0.clone();
-    yard.stations.truncate(1);
-    yard.tracks.truncate(1);
     let before = (yard.stations[0].x, yard.tracks[0], yard.stations[0].kind);
     for _ in 0..200 {
         operators::mutate(&c, &mut yard, "station", None, None, &mut rng);
         operators::mutate(&c, &mut yard, "track", None, None, &mut rng);
-        if yard.tracks.len() >= 2 && yard.stations.len() >= 2 {
-            break;
-        }
+        operators::mutate(&c, &mut yard, "cargo", None, None, &mut rng);
+        assert!(covered(&yard), "yard mutation dropped a required input");
     }
     assert!(yard.tracks.len() >= 2 && yard.stations.len() >= 2, "a second track+station should appear");
     assert!(
@@ -319,35 +321,26 @@ fn live_balance_gates_coupled_2x2_train_cadence_and_tight_upstream_pools() {
     let c = ctx(&catalog, &protos, &recipes);
     let mut rng = ChaCha8Rng::seed_from_u64(31);
 
-    // Build a ~90+ SPM/stamp two-station seed that passes evaluation.
-    let mut g2 = (0..30)
-        .find_map(|_| {
-            let mut g = operators::seed_genome(&c, 4, &mut rng);
-            let (lay, gr) = realize::evaluate(&mut g, &c, "two_st")?;
-            if gr.valid && gr.effective_spm >= 80.0 && g.stations.len() == 2 {
-                let _ = lay;
-                Some(g)
-            } else {
-                None
-            }
+    // Find a high-SPM v2 seed that passes evaluation and live balance.
+    let mut g2 = (0..40)
+        .find_map(|i| {
+            let mut g = operators::seed_genome(&c, [4, 3][i % 2], &mut rng);
+            let (lay, gr) = realize::evaluate(&mut g, &c, "v2")?;
+            (gr.valid && gr.effective_spm >= 60.0 && realize::live_balance_ok(&lay, &c)).then_some(g)
         })
-        .expect("a >=80 SPM/stamp two-station seed");
+        .expect("a >=60 SPM/stamp live-balanced v2 seed");
+    assert!(g2.stations.iter().all(|s| s.w1_cargo.len() == 1 && s.w1_cargo == s.w2_cargo));
 
-    // Collapse the two specialized stations into a single 6-item mixed-cargo PullOffSiding:
-    // at >=80 SPM/stamp, one shared depot reloading all 6 items for 2 horizontal copies
-    // cannot keep up with the ~33s OR-departure cycle and must be rejected.
-    let mut g_one = g2.clone();
-    g_one.tracks.truncate(1);
-    g_one.stations = vec![operators::default_station(
-        &c,
-        0,
-        g2.stations[0].x,
-        StationKind::PullOffSiding,
-    )];
-    let lay_one = realize::realize_base(&mut g_one, &c).expect("single-station realizes");
+    // Collapse all six single-item stations inline onto one mainline: in a 2x2 grid the
+    // six direct stops block each other serially (1 / (2k) duty) and must be rejected.
+    let mut g_inline = g2.clone();
+    let rows = vec![vec![StationKind::DirectThrough; 6]];
+    operators::build_yard(&mut g_inline, &rows, &mut rng);
+    g_inline.width = g_inline.width.max(180);
+    let lay_inline = realize::realize_base(&mut g_inline, &c).expect("inline yard realizes");
     assert!(
-        !realize::live_balance_ok(&lay_one, &c),
-        "single 6-item station at >=80 SPM/stamp exceeds 2x2 coupled depot cadence"
+        !realize::live_balance_ok(&lay_inline, &c),
+        "six inline DirectThrough stops on one mainline must fail 2x2 cadence"
     );
 
     // Check lab requester sizing on a realized layout: each unshared lab requester should

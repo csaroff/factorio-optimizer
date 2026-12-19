@@ -190,51 +190,78 @@ fn recipe_homes(ctx: &Ctx<'_>, g: &FactoryGenome, rng: &mut ChaCha8Rng) -> BTree
     homes
 }
 
-pub fn default_station(ctx: &Ctx<'_>, track_idx: usize, x: i32, kind: StationKind) -> StationGene {
-    let _ = ctx;
-    let c = |i: &str, w| CargoGene { item: i.into(), weight: w };
-    let arms = if kind == StationKind::PullOffSiding { (9, 8) } else { (5, 4) };
-    StationGene {
-        track_idx,
-        x,
-        kind,
-        // Balanced against 7-science prod2 stack consumption over a ~40s live depot loop:
-        // stone (stack 50), coal (stack 50), steel-plate (stack 100, heavy for rails/furnaces/LDS),
-        // and space-science-pack (stack 200, needs only 1-2 slots per train).
-        w1_cargo: vec![c("iron-plate", 85), c("copper-plate", 100)],
-        w2_cargo: vec![c("stone", 100), c("coal", 75), c("steel-plate", 95), c("space-science-pack", 16)],
-        arms,
+/// v2 imports: one dedicated station per external solid input, highest-demand first.
+pub const V2_ITEMS: [&str; 6] = ["copper-plate", "iron-plate", "steel-plate", "stone", "coal", "space-science-pack"];
+
+/// One single-item station: both wagons carry `item`. Metals get the most unload arms.
+pub fn single_station(item: &str, track_idx: usize, x: i32, kind: StationKind) -> StationGene {
+    let c = CargoGene { item: item.into(), weight: 100 };
+    let heavy = matches!(item, "copper-plate" | "iron-plate");
+    let arms = match (kind, heavy) {
+        (StationKind::PullOffSiding, true) => (10, 10),
+        (StationKind::PullOffSiding, false) => (6, 6),
+        (StationKind::DirectThrough, true) => (5, 5),
+        (StationKind::DirectThrough, false) => (4, 4),
+    };
+    StationGene { track_idx, x, kind, w1_cargo: vec![c.clone()], w2_cargo: vec![c], arms }
+}
+
+/// Footprint width of a station along its mainline (plus a 2-tile gap).
+fn station_span(kind: StationKind) -> i32 {
+    if kind == StationKind::PullOffSiding { 70 } else { 28 }
+}
+fn track_pitch(kinds: &[StationKind]) -> i32 {
+    if kinds.contains(&StationKind::PullOffSiding) { 12 } else { 8 }
+}
+
+/// Lay out a v2 rail yard: `rows[t]` lists the station kinds on mainline `t`; items are
+/// dealt across the stations in `V2_ITEMS` order. Grows the stamp to fit and returns the
+/// yard height consumed at the top of the stamp.
+pub fn build_yard(g: &mut FactoryGenome, rows: &[Vec<StationKind>], rng: &mut ChaCha8Rng) -> i32 {
+    g.tracks.clear();
+    g.stations.clear();
+    let mut y = ((rng.gen_range(8..=14)) / 2) * 2;
+    let mut item = 0usize;
+    for (t, kinds) in rows.iter().enumerate() {
+        g.tracks.push(y);
+        let need: i32 = kinds.iter().map(|&k| station_span(k)).sum::<i32>() + 2;
+        g.width = g.width.max(need + 4);
+        let slack = (g.width - need).max(0);
+        let mut x = 2 + ((rng.gen_range(0..=slack.min(20))) / 2) * 2;
+        for &k in kinds {
+            let name = V2_ITEMS[item % V2_ITEMS.len()];
+            g.stations.push(single_station(name, t, x, k));
+            x += station_span(k);
+            item += 1;
+        }
+        y += track_pitch(kinds);
+    }
+    // Any item not yet covered rides an extra siding on a fresh track.
+    while item < V2_ITEMS.len() {
+        g.tracks.push(y);
+        g.stations.push(single_station(V2_ITEMS[item], g.tracks.len() - 1, 2, StationKind::PullOffSiding));
+        item += 1;
+        y += 12;
+    }
+    y
+}
+
+/// Diverse Option C rail arrangements for cold starts.
+fn random_rows(rng: &mut ChaCha8Rng) -> Vec<Vec<StationKind>> {
+    use StationKind::{DirectThrough as D, PullOffSiding as P};
+    match rng.gen_range(0..6) {
+        0 | 1 => vec![vec![P, P]; 3],
+        2 => vec![vec![D, D, D]; 2],
+        3 => vec![vec![P, P], vec![D, D, D, D]],
+        4 => vec![vec![D, D], vec![D, D], vec![D, D]],
+        _ => vec![vec![P, P, P], vec![P, P, P]],
     }
 }
 
-/// Specialized two-station cargo split: dedicated iron+copper metals station and a
-/// secondary station for stone, coal, steel, and space science packs.
-pub fn split_stations(
-    track0: usize,
-    x0: i32,
-    track1: usize,
-    x1: i32,
-    kind0: StationKind,
-    kind1: StationKind,
-) -> (StationGene, StationGene) {
-    let c = |i: &str, w| CargoGene { item: i.into(), weight: w };
-    let s0 = StationGene {
-        track_idx: track0,
-        x: x0,
-        kind: kind0,
-        w1_cargo: vec![c("copper-plate", 100)],
-        w2_cargo: vec![c("iron-plate", 100)],
-        arms: if kind0 == StationKind::PullOffSiding { (10, 10) } else { (5, 5) },
-    };
-    let s1 = StationGene {
-        track_idx: track1,
-        x: x1,
-        kind: kind1,
-        w1_cargo: vec![c("stone", 100), c("coal", 75)],
-        w2_cargo: vec![c("steel-plate", 100), c("space-science-pack", 16)],
-        arms: if kind1 == StationKind::PullOffSiding { (8, 6) } else { (5, 4) },
-    };
-    (s0, s1)
+/// Item still covered elsewhere if `si` were removed or changed.
+fn item_covered_without(g: &FactoryGenome, si: usize) -> bool {
+    let it = &g.stations[si].w1_cargo[0].item;
+    g.stations.iter().enumerate().any(|(j, s)| j != si && s.w1_cargo.first().map_or(false, |c| &c.item == it))
 }
 
 /// Blank-canvas seed across 5 diverse regimes:
@@ -274,7 +301,7 @@ pub fn seed_genome(ctx: &Ctx<'_>, regime: usize, rng: &mut ChaCha8Rng) -> Factor
     };
     let area = (area as f64 * (rng.gen_range(1.0..1.35) + bcn_density * 0.5)) as i32 + 1800;
     let aspect = rng.gen_range(0.75..1.45);
-    let width = ((area as f64 * aspect).sqrt() as i32).clamp(96, 158);
+    let width = ((area as f64 * aspect).sqrt() as i32).clamp(96, 180);
     let height = (area / width).clamp(72, 148);
     let two = reg == 4 || (width >= 140 && rng.gen_bool(0.4));
     let mut g = FactoryGenome {
@@ -296,28 +323,26 @@ pub fn seed_genome(ctx: &Ctx<'_>, regime: usize, rng: &mut ChaCha8Rng) -> Factor
             _ => [0.60, 0.15, 0.25],
         },
     };
-    let ty = ((rng.gen_range(8..(height / 4).max(10))) / 2) * 2;
-    g.tracks.push(ty);
-    let kind = StationKind::PullOffSiding;
-    let span = 68;
-    if two {
-        let ty2 = (ty + rng.gen_range(12..22)).min(height - 14);
-        g.tracks.push(ty2);
-        let x0 = rng.gen_range(2..=(width - 72).max(3));
-        let x1 = rng.gen_range(2..=(width - 72).max(3));
-        let (s0, s1) = split_stations(0, x0, 1, x1, StationKind::PullOffSiding, StationKind::PullOffSiding);
-        g.stations.push(s0);
-        g.stations.push(s1);
-        g.height = (g.height + 12).min(158);
-    } else {
-        g.stations.push(default_station(ctx, 0, rng.gen_range(2..=(width - span - 4).max(3)), kind));
+    let mut rows = random_rows(rng);
+    if reg == 4 {
+        // High-SPM: duplicate copper/iron stations on an extra siding mainline.
+        rows.push(vec![StationKind::PullOffSiding, StationKind::PullOffSiding]);
     }
+    let yard = build_yard(&mut g, &rows, rng);
+    if reg == 4 {
+        let n = g.stations.len();
+        g.stations[n - 2] = single_station("copper-plate", g.tracks.len() - 1, g.stations[n - 2].x, StationKind::PullOffSiding);
+        g.stations[n - 1] = single_station("iron-plate", g.tracks.len() - 1, g.stations[n - 1].x, StationKind::PullOffSiding);
+    }
+    g.height = (g.height + yard).min(180);
+    let _ = two;
     let homes = recipe_homes(ctx, &g, rng);
     for m in &mut machines {
         m.dock = [0, 8][rng.gen_range(0..2)];
         let (hx, hy) = homes[&m.recipe];
         m.x = hx + rng.gen_range(-3..=3);
-        m.y = hy + rng.gen_range(-3..=3);
+        // Production sits south of the rail yard so pipes never cross the mainlines.
+        m.y = yard + (hy * (g.height - yard)) / g.height.max(1) + rng.gen_range(-3..=3);
     }
     // Labs and pack assemblers near the centre-ish; keep order deterministic.
     machines.sort_by_key(|m| (m.recipe.is_none(), m.recipe.clone()));
@@ -592,41 +617,38 @@ pub fn mutate(
         }
         "station" => {
             let si = rng.gen_range(0..g.stations.len());
-            match rng.gen_range(0..4) {
-                0 => g.stations[si].x += rng.gen_range(-12..=12),
+            match rng.gen_range(0..5) {
+                0 => g.stations[si].x += 2 * rng.gen_range(-6..=6),
                 1 => {
                     let s = &mut g.stations[si];
                     s.kind = if s.kind == StationKind::PullOffSiding { StationKind::DirectThrough } else { StationKind::PullOffSiding };
                 }
-                2 if g.stations.len() < 3 => {
-                    if g.stations.len() == 1 && rng.gen_bool(0.75) {
-                        // Upgrade a single 6-item station into twin PullOffSiding stations
-                        // (Metals + Materials) on two tracks to unlock high-SPM 2x2 train cadence.
-                        let ty0 = g.tracks[0];
-                        let ty1 = (ty0 + rng.gen_range(14..24)).min(g.height - 14);
-                        g.tracks.push(ty1);
-                        let x0 = g.stations[0].x.clamp(2, (g.width - 72).max(3));
-                        let x1 = rng.gen_range(2..=(g.width - 72).max(3));
-                        let (s0, s1) = split_stations(0, x0, g.tracks.len() - 1, x1, StationKind::PullOffSiding, StationKind::PullOffSiding);
-                        g.stations = vec![s0, s1];
-                        g.height = (g.height + 14).min(158);
+                2 => {
+                    // Move the station onto another (or a brand-new) mainline.
+                    if g.tracks.len() > 1 && rng.gen_bool(0.6) {
+                        g.stations[si].track_idx = rng.gen_range(0..g.tracks.len());
                     } else {
-                        // Add a station: same track (if room) or a new track.
-                        let mut s = g.stations[si].clone();
-                        if rng.gen_bool(0.5) {
-                            g.tracks.push(g.tracks[s.track_idx] + rng.gen_range(14..30));
-                            s.track_idx = g.tracks.len() - 1;
-                            g.height += 14;
-                        } else {
-                            s.x = rng.gen_range(0..g.width);
-                        }
-                        g.stations.push(s);
+                        let ty = g.tracks.iter().max().copied().unwrap_or(8) + 12;
+                        g.tracks.push(ty);
+                        g.stations[si].track_idx = g.tracks.len() - 1;
+                        g.height += 12;
+                    }
+                    g.stations[si].x = rng.gen_range(0..g.width.max(1));
+                }
+                3 if g.stations.len() < 10 => {
+                    // Redundant station for a high-demand metal on a new mainline.
+                    let item = *["copper-plate", "iron-plate", "copper-plate", "iron-plate", "steel-plate", "stone"].choose(rng).unwrap();
+                    let kind = if rng.gen_bool(0.7) { StationKind::PullOffSiding } else { StationKind::DirectThrough };
+                    let ty = g.tracks.iter().max().copied().unwrap_or(8) + 12;
+                    g.tracks.push(ty);
+                    g.stations.push(single_station(item, g.tracks.len() - 1, rng.gen_range(2..=(g.width - 72).max(3)), kind));
+                    g.height += 12;
+                }
+                _ => {
+                    if item_covered_without(g, si) {
+                        g.stations.remove(si);
                     }
                 }
-                _ if g.stations.len() > 1 => {
-                    g.stations.remove(si);
-                }
-                _ => {}
             }
         }
         "track" => {
@@ -635,27 +657,17 @@ pub fn mutate(
         }
         "cargo" => {
             let si = rng.gen_range(0..g.stations.len());
-            let s = &mut g.stations[si];
-            match rng.gen_range(0..3) {
-                0 => {
-                    let all: Vec<&mut CargoGene> = s.w1_cargo.iter_mut().chain(s.w2_cargo.iter_mut()).collect();
-                    let n = all.len();
-                    let c = all.into_iter().nth(rng.gen_range(0..n)).unwrap();
-                    c.weight = (c.weight as i32 + rng.gen_range(-25..=25)).clamp(16, 100) as u32;
-                }
-                1 => {
-                    // Move one cargo item between wagons.
-                    if rng.gen_bool(0.5) && s.w1_cargo.len() > 1 {
-                        let c = s.w1_cargo.remove(rng.gen_range(0..s.w1_cargo.len()));
-                        s.w2_cargo.push(c);
-                    } else if s.w2_cargo.len() > 1 {
-                        let c = s.w2_cargo.remove(rng.gen_range(0..s.w2_cargo.len()));
-                        s.w1_cargo.push(c);
-                    }
-                }
-                _ => {
-                    s.arms = ((s.arms.0 as i32 + rng.gen_range(-1..=1)) as u8, (s.arms.1 as i32 + rng.gen_range(-1..=1)) as u8);
-                }
+            if rng.gen_bool(0.3) && g.stations.len() > 1 {
+                // Swap items between two stations (coverage preserved).
+                let sj = rng.gen_range(0..g.stations.len());
+                let (a, b) = (g.stations[si].w1_cargo.clone(), g.stations[sj].w1_cargo.clone());
+                g.stations[si].w1_cargo = b.clone();
+                g.stations[si].w2_cargo = b;
+                g.stations[sj].w1_cargo = a.clone();
+                g.stations[sj].w2_cargo = a;
+            } else {
+                let s = &mut g.stations[si];
+                s.arms = ((s.arms.0 as i32 + rng.gen_range(-2..=2)).max(1) as u8, (s.arms.1 as i32 + rng.gen_range(-2..=2)).max(1) as u8);
             }
         }
         "beacon" => match rng.gen_range(0..3) {
