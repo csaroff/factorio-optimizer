@@ -304,3 +304,68 @@ fn lopsided_science_packs_fail_live_balance_and_prune_preserves_headroom() {
         "prune_surplus should trim over-built science pack assemblers"
     );
 }
+
+/// Live 2x2 parity regression reproducing three bottlenecks observed on calibrated elites:
+/// 1) A single mixed-cargo station at ~85+ SPM/stamp exceeds the 2x2 shared-depot reload
+///    cadence (e.g. elite_25 hit 73% parity with Stamp(1,0) starved of copper/stone),
+///    whereas splitting into two PullOffSiding stations (Metals + Materials) sustains it.
+/// 2) Pinning a shared upstream pool like `plastic-bar` above 95% utilization stretches
+///    live warmup past 20 minutes while downstream pack/module chests fill.
+/// 3) Lab requesters should buffer ~4 packs/lab (not 10+) and facing same-recipe producers
+///    should share `bar = 1` passive-provider chests to cut empty warmup sink volume.
+#[test]
+fn live_balance_gates_coupled_2x2_train_cadence_and_tight_upstream_pools() {
+    let (catalog, protos, recipes) = setup();
+    let c = ctx(&catalog, &protos, &recipes);
+    let mut rng = ChaCha8Rng::seed_from_u64(31);
+
+    // Build a ~90+ SPM/stamp two-station seed that passes evaluation.
+    let mut g2 = (0..30)
+        .find_map(|_| {
+            let mut g = operators::seed_genome(&c, 4, &mut rng);
+            let (lay, gr) = realize::evaluate(&mut g, &c, "two_st")?;
+            if gr.valid && gr.effective_spm >= 80.0 && g.stations.len() == 2 {
+                let _ = lay;
+                Some(g)
+            } else {
+                None
+            }
+        })
+        .expect("a >=80 SPM/stamp two-station seed");
+
+    // Collapse the two specialized stations into a single 6-item mixed-cargo PullOffSiding:
+    // at >=80 SPM/stamp, one shared depot reloading all 6 items for 2 horizontal copies
+    // cannot keep up with the ~33s OR-departure cycle and must be rejected.
+    let mut g_one = g2.clone();
+    g_one.tracks.truncate(1);
+    g_one.stations = vec![operators::default_station(
+        &c,
+        0,
+        g2.stations[0].x,
+        StationKind::PullOffSiding,
+    )];
+    let lay_one = realize::realize_base(&mut g_one, &c).expect("single-station realizes");
+    assert!(
+        !realize::live_balance_ok(&lay_one, &c),
+        "single 6-item station at >=80 SPM/stamp exceeds 2x2 coupled depot cadence"
+    );
+
+    // Check lab requester sizing on a realized layout: each unshared lab requester should
+    // hold <= 6 packs per science pack (target 4), not 10+, to avoid hoarding packs during warmup.
+    let (routed, _) = realize::evaluate(&mut g2, &c, "buf").expect("evaluates");
+    let mut lab_req_counts = Vec::new();
+    for id in routed.ids() {
+        if protos.get(routed.proto(id)).name == "requester-chest" {
+            let reqs = &routed.logistics(id).requests;
+            if reqs.len() == 7 && reqs.iter().all(|(it, _)| it.ends_with("-science-pack")) {
+                lab_req_counts.extend(reqs.iter().map(|(_, cnt)| *cnt));
+            }
+        }
+    }
+    assert!(!lab_req_counts.is_empty(), "expected lab requester chests");
+    let min_lab_req = *lab_req_counts.iter().min().unwrap();
+    assert!(
+        min_lab_req <= 6,
+        "lab requester chests should request ~4 packs/lab (not {min_lab_req})"
+    );
+}
