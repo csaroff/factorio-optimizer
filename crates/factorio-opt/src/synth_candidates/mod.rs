@@ -1,5 +1,6 @@
 //! Track 1 candidate synthesizers for Phase 2 Bake-off B v2 (one isolated file per entry).
 
+pub mod anytime_mome;
 pub mod baseline;
 pub mod astra_xhigh;
 pub mod sol_high;
@@ -17,6 +18,7 @@ pub fn all_candidates() -> Vec<Box<dyn FreeFormSynthesizer>> {
         Box::new(ds_max_1::Candidate),
         Box::new(ds_max_2::Candidate),
         Box::new(ds_max_3::Candidate),
+        Box::new(anytime_mome::Candidate),
     ]
 }
 
