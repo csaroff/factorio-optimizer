@@ -446,8 +446,10 @@ fn place_pre_roboports(g: &FactoryGenome, ctx: &Ctx<'_>, layout: &mut Layout, gr
         }
     }
     targets.sort_by_key(|&(x, y)| (x - cx).abs() + (y - cy).abs());
-    // Also add 1 station-adjacent charging port if space allows.
-    if let Some(s) = g.stations.first() {
+    // Reserve at most 1 station-adjacent charging port per station (kept well spaced from
+    // existing anchors so pipes have clear lanes); post-route `top_up_charging_roboports`
+    // places any remaining traffic-weighted charging ports after fluid pipes are laid.
+    for s in &g.stations {
         let sy = g.tracks[s.track_idx] + if s.kind == StationKind::PullOffSiding { 6 } else { 0 };
         let sx = match s.kind {
             StationKind::PullOffSiding => s.x + 29,
@@ -563,13 +565,14 @@ pub fn evaluate(g: &mut FactoryGenome, ctx: &Ctx<'_>, label: &str) -> Option<(La
     let mut routed = crate::ProductionRouter.route(&problem).layout;
     let total_ips = scale_live_logistics(&mut routed, ctx, &problem);
     let mut grade = verify_and_evaluate_factory(label, &routed, ctx.catalog, ctx.protos, ctx.recipes, crate::synth::DEFAULT_MIN_SPM);
-    // Under the live-calibrated 3.20x robot flight model, keep charging_utilization <= 0.62
-    // so live 2x2 Factorio charging pads stay below saturation with near-zero waiting queues.
-    if grade.valid && grade.bot_charging_utilization > 0.62 {
-        let extra = ((grade.roboport_count as f64 * (grade.bot_charging_utilization / 0.54 - 1.0)).ceil() as usize).clamp(1, 16);
-        if top_up_charging_roboports(&mut routed, ctx, extra, total_ips) > 0 {
+    // Under the live-calibrated 3.20x robot flight model, keep charging_utilization <= 0.48
+    // (also rescuing layouts that failed solely due to >1.00 charging saturation) so live
+    // 2x2 Factorio charging pads stay comfortably below saturation with minimal queues.
+    if grade.bot_charging_utilization > 0.48 {
+        let extra = ((grade.roboport_count as f64 * (grade.bot_charging_utilization / 0.40 - 1.0)).ceil() as usize).clamp(1, 40);
+        if top_up_charging_roboports(&mut routed, ctx, &problem, extra, total_ips) > 0 {
             let g2 = verify_and_evaluate_factory(label, &routed, ctx.catalog, ctx.protos, ctx.recipes, crate::synth::DEFAULT_MIN_SPM);
-            if g2.valid {
+            if g2.valid || (!grade.valid && g2.bot_charging_utilization < grade.bot_charging_utilization) {
                 grade = g2;
             }
         }
@@ -577,36 +580,283 @@ pub fn evaluate(g: &mut FactoryGenome, ctx: &Ctx<'_>, label: &str) -> Option<(La
     Some((routed, grade))
 }
 
-/// Live-warmup stability check: rejects layouts that have strictly redundant over-built
-/// science-pack assemblers (which hoard shared circuits/bricks during live warmup and
-/// starve utility/production science) or zero headroom on shared circuit/brick pools
-/// alongside surplus pack capacity.
+fn allocate_wagon_slots_local(cargo: &[(String, u32)]) -> Vec<(&str, u32)> {
+    if cargo.is_empty() {
+        return Vec::new();
+    }
+    let total_slots = 40u32;
+    let sum_w: u64 = cargo.iter().map(|(_, w)| (*w).max(1) as u64).sum();
+    let mut out: Vec<(&str, u32)> = cargo
+        .iter()
+        .map(|(name, w)| {
+            let slots = ((total_slots as u64 * (*w).max(1) as u64) / sum_w).max(1) as u32;
+            (name.as_str(), slots)
+        })
+        .collect();
+    let mut used: u32 = out.iter().map(|(_, s)| *s).sum();
+    while used > total_slots {
+        let Some((idx, _)) = out.iter().enumerate().max_by_key(|(_, (_, s))| *s) else { break };
+        if out[idx].1 <= 1 {
+            break;
+        }
+        out[idx].1 -= 1;
+        used -= 1;
+    }
+    let mut idx = 0usize;
+    while used < total_slots && !out.is_empty() {
+        out[idx].1 += 1;
+        used += 1;
+        idx = (idx + 1) % out.len();
+    }
+    out
+}
+
+/// Coupled 2x2 live train cadence check: models `control.lua`'s OR-departure condition
+/// (`T_empty = min_i cargo_i / demand_i`), shared 2x2 depot reload cycle
+/// (`2 * (max_i(T_empty * demand_i / depot_ips_i) + 5s) <= 0.92 * T_empty`), and
+/// mainline blocking on `DirectThrough` stops.
+fn live_train_cadence_ok(
+    layout: &Layout,
+    ctx: &Ctx<'_>,
+    flow: &factorio_eval::flow::FlowReport,
+    spm: f64,
+) -> bool {
+    use std::collections::{BTreeMap, HashMap, HashSet};
+    use crate::router::{inserter_pickup_drop, inserter_throughput_ips};
+    use crate::synth::EXTERNAL_SOLID_INPUTS;
+
+    const BULK_IPS: f64 = 27.692307692307693;
+    // Live 2x2 measurements show ~7.5s braking/pull-in/pull-out overhead per depot cycle
+    // (17-20s total per train on a 6-item mixed depot bay), capping single-station 6-item
+    // stamps around ~55-60 SPM/stamp and requiring twin split stations above that.
+    const DEPOT_SWAP_SECS: f64 = 7.5;
+    const STATION_SWAP_SECS: f64 = 10.0;
+
+    let mut demand_ips: BTreeMap<&str, f64> = BTreeMap::new();
+    for g in &flow.groups {
+        if g.rate_crafts_per_s <= 1e-9 {
+            continue;
+        }
+        if let Some(rec) = ctx.catalog.recipes.get(&g.recipe) {
+            for ing in &rec.ingredients {
+                if EXTERNAL_SOLID_INPUTS.contains(&ing.name.as_str()) {
+                    *demand_ips.entry(ing.name.as_str()).or_default() += g.rate_crafts_per_s * ing.amount;
+                }
+            }
+        }
+    }
+    if spm > 1e-6 {
+        // Space science pack consumption equals pack SPM / 60 (packs consumed by labs).
+        // With lab prod2 (+12%), pack rate = spm / 60 / lab_prod; conservatively use spm / 60.
+        *demand_ips.entry("space-science-pack").or_default() += spm / 60.0;
+    }
+    if demand_ips.is_empty() {
+        return true;
+    }
+
+    let p = ctx.protos;
+    let mut east_rails: HashSet<(i32, i32)> = HashSet::new();
+    let mut stops: Vec<(i32, i32)> = Vec::new();
+    let mut wagons: Vec<(factorio_layout::EntityId, i32, i32, factorio_layout::geometry::Rect)> = Vec::new();
+    for id in layout.ids() {
+        let name = p.get(layout.proto(id)).name.as_str();
+        let (x, y) = layout.pos(id);
+        match name {
+            "straight-rail" if layout.dir(id) == 4 => {
+                east_rails.insert((x, y));
+            }
+            "train-stop" if layout.dir(id) == 4 => stops.push((x, y)),
+            "cargo-wagon" => wagons.push((id, x, y, layout.rect(p, id))),
+            _ => {}
+        }
+    }
+    if stops.is_empty() || wagons.is_empty() {
+        return true;
+    }
+    let has_full_row = |ry: i32| (0..layout.width).step_by(2).all(|rx| east_rails.contains(&(rx, ry)));
+
+    // Unloading inserter ips per (wagon, item).
+    let mut unload_by_wagon: HashMap<(factorio_layout::EntityId, String), f64> = HashMap::new();
+    for id in layout.ids() {
+        let aname = p.get(layout.proto(id)).name.as_str();
+        let rate = inserter_throughput_ips(aname);
+        if rate <= 0.0 {
+            continue;
+        }
+        let (ax, ay) = layout.pos(id);
+        let (pick, _) = inserter_pickup_drop(aname, ax, ay, layout.dir(id));
+        let Some(&(wid, _, _, _)) = wagons.iter().find(|(_, _, _, r)| r.contains_tile(pick.0, pick.1)) else {
+            continue;
+        };
+        let filters = &layout.logistics(id).filters;
+        for (item, _) in &layout.logistics(wid).cargo {
+            if filters.is_empty() || filters.iter().any(|f| f == item) {
+                *unload_by_wagon.entry((wid, item.clone())).or_default() += rate;
+            }
+        }
+    }
+
+    // Per-station manifest: item -> (cargo_items, depot_ips, unload_ips).
+    struct StationInfo {
+        direct: bool,
+        items: BTreeMap<String, (f64, f64, f64)>,
+    }
+    let mut stations: Vec<StationInfo> = Vec::new();
+    for &(sx, sy) in &stops {
+        let ry = sy - 2;
+        let direct = has_full_row(ry);
+        let mut items: BTreeMap<String, (f64, f64, f64)> = BTreeMap::new();
+        for &(wid, wx, wy, _) in &wagons {
+            if (wy - ry).abs() > 1 {
+                continue;
+            }
+            let dx = sx - wx;
+            // Blueprint cargo-wagon top-left is stop.x - 12 (w1) or stop.x - 19 (w2); allow +/-3.
+            if !((8..=15).contains(&dx) || (15..=22).contains(&dx)) {
+                continue;
+            }
+            let alloc = allocate_wagon_slots_local(&layout.logistics(wid).cargo);
+            let n_items = alloc.len().max(1);
+            for (idx, (item, slots)) in alloc.iter().enumerate() {
+                let stack = ctx.catalog.item(item).map(|it| it.stack_size as f64).unwrap_or(100.0);
+                let cargo_items = (*slots as f64) * stack;
+                let depot_loaders = (10 / n_items) + usize::from(idx < (10 % n_items));
+                let depot_ips = (depot_loaders.max(1) as f64) * BULK_IPS;
+                let unload_ips = unload_by_wagon.get(&(wid, (*item).to_string())).copied().unwrap_or(0.0);
+                let e = items.entry((*item).to_string()).or_insert((0.0, 0.0, 0.0));
+                e.0 += cargo_items;
+                e.1 += depot_ips;
+                e.2 += unload_ips;
+            }
+        }
+        if !items.is_empty() {
+            stations.push(StationInfo { direct, items });
+        }
+    }
+    if stations.is_empty() {
+        return true;
+    }
+
+    // Total cargo capacity per item across stations, used to split shared items proportionally.
+    let mut total_cargo: HashMap<&str, f64> = HashMap::new();
+    for st in &stations {
+        for (it, &(c, _, _)) in &st.items {
+            *total_cargo.entry(it.as_str()).or_default() += c;
+        }
+    }
+
+    for st in &stations {
+        let mut t_empty = f64::INFINITY;
+        let mut assigned: Vec<(&str, f64, f64, f64, f64)> = Vec::new();
+        for (it, &(cargo, dep_ips, unl_ips)) in &st.items {
+            let Some(&tot_d) = demand_ips.get(it.as_str()) else { continue };
+            let tot_c = total_cargo.get(it.as_str()).copied().unwrap_or(0.0);
+            if tot_d <= 1e-9 || tot_c <= 1e-9 {
+                continue;
+            }
+            let d = tot_d * (cargo / tot_c);
+            t_empty = t_empty.min(cargo / d);
+            assigned.push((it.as_str(), d, cargo, dep_ips, unl_ips));
+        }
+        if !t_empty.is_finite() || assigned.is_empty() {
+            continue;
+        }
+        let mut max_reload = 0.0f64;
+        let mut max_unload = 0.0f64;
+        for &(_, d, _, dep_ips, unl_ips) in &assigned {
+            if dep_ips <= 1e-9 || unl_ips <= 1e-9 {
+                return false;
+            }
+            let used = t_empty * d;
+            max_reload = max_reload.max(used / dep_ips);
+            max_unload = max_unload.max(used / unl_ips);
+            // Station unload rate must exceed demand across the active window after swap time.
+            let min_unl = d * ((t_empty + STATION_SWAP_SECS) / t_empty) * 1.05;
+            if unl_ips < min_unl {
+                return false;
+            }
+        }
+        // Two horizontal 2x2 copies share one depot bay per rail row.
+        let t_reload = max_reload + DEPOT_SWAP_SECS;
+        if 2.0 * t_reload > 0.92 * t_empty {
+            return false;
+        }
+        // On a DirectThrough stop, stamp (0, gy) physically blocks stamp (1, gy) while parked.
+        if st.direct && 2.0 * (max_unload + STATION_SWAP_SECS) > 0.85 * t_empty {
+            return false;
+        }
+    }
+    true
+}
+
+/// Live-warmup stability check:
+/// 1) Coupled 2x2 train cadence (OR-departure + shared depot reload + DirectThrough blocking).
+/// 2) Shared upstream intermediate/oil pools keep >= 6% headroom (util <= 0.94) so empty
+///    downstream buffers fill well within the 10-minute live warmup.
+/// 3) No strictly redundant over-built science-pack or red-circuit-sink assemblers.
 pub fn live_balance_ok(layout: &Layout, ctx: &Ctx<'_>) -> bool {
-    use std::collections::HashMap;
-    let Some((_, util)) = super::operators::lp_report(layout, ctx) else {
+    use std::collections::{BTreeMap, HashMap};
+    use factorio_eval::bridge::{evaluate_layout, LayoutEvalConfig};
+
+    let mut powered = ctx.protos.clone();
+    for p in &mut powered.entities {
+        p.powered = false;
+    }
+    let mut clean = layout.clone();
+    crate::synth::stamp_recipe_fluids(&mut clean, ctx.protos, ctx.recipes);
+    let Ok(rep) = evaluate_layout(&clean, &powered, ctx.catalog, ctx.recipes, &LayoutEvalConfig::default()) else {
         return false;
     };
-    let mut pack_counts: HashMap<&str, usize> = HashMap::new();
+    let a = rep.analytical;
+    if !live_train_cadence_ok(layout, ctx, &a.flow, a.spm) {
+        return false;
+    }
+
+    let mut acc: BTreeMap<String, (f64, f64)> = BTreeMap::new();
+    for g in &a.flow.groups {
+        let e = acc.entry(g.recipe.clone()).or_insert((0.0, 0.0));
+        e.0 += g.rate_crafts_per_s;
+        e.1 += g.capacity_crafts_per_s;
+    }
+    let util: HashMap<&str, f64> = acc
+        .iter()
+        .map(|(r, &(rate, cap))| (r.as_str(), if cap > 1e-12 { (rate / cap).clamp(0.0, 1.0) } else { 0.0 }))
+        .collect();
+
+    let mut rec_counts: HashMap<&str, usize> = HashMap::new();
     for id in layout.ids() {
         if let Some(rid) = layout.recipe(id) {
             if let Some(name) = ctx.recipes.name(rid) {
-                if crate::synth::PRODUCED_SCIENCE_PACKS.contains(&name) {
-                    *pack_counts.entry(name).or_default() += 1;
-                }
+                *rec_counts.entry(name).or_default() += 1;
             }
         }
     }
     let max_pack_u = crate::synth::PRODUCED_SCIENCE_PACKS
         .iter()
-        .filter_map(|&pk| util.get(pk).map(|(x, _)| *x))
+        .filter_map(|&pk| util.get(pk).copied())
         .fold(0.0f64, f64::max);
     if max_pack_u <= 1e-6 {
         return false;
     }
-    let mut has_large_surplus_pack = false;
+
+    // Key dry shared upstream pools need warmup fill reserve so downstream pack/module chests
+    // fill within the 10-minute live warmup instead of starving sibling branches (e.g.
+    // stone-wall vs electric-furnace on stone-brick, automation vs logistic on gears).
+    for &(r, max_u) in &[
+        ("plastic-bar", 0.94),
+        ("advanced-circuit", 0.94),
+        ("electronic-circuit", 0.94),
+        ("stone-brick", 0.92),
+        ("iron-gear-wheel", 0.92),
+    ] {
+        if util.get(r).copied().unwrap_or(0.0) > max_u {
+            return false;
+        }
+    }
+
     for &pk in crate::synth::PRODUCED_SCIENCE_PACKS {
-        let cnt = pack_counts.get(pk).copied().unwrap_or(0);
-        let u = util.get(pk).map(|(x, _)| *x).unwrap_or(0.0);
+        let cnt = rec_counts.get(pk).copied().unwrap_or(0);
+        let u = util.get(pk).copied().unwrap_or(0.0);
         // Normalize against the tightest science pack (`max_pack_u`) so lab-bound balanced
         // factories pass while genuinely lopsided pack overbuilds are rejected.
         let rel_u = (u / max_pack_u).clamp(0.0, 1.0);
@@ -615,18 +865,14 @@ pub fn live_balance_ok(layout: &Layout, ctx: &Ctx<'_>) -> bool {
             if rel_u < redundant_thresh {
                 return false;
             }
-            if rel_u < 0.70 {
-                has_large_surplus_pack = true;
-            }
         }
     }
-    if has_large_surplus_pack {
-        // When a multi-machine pack has > 38% surplus, don't let shared circuit or
-        // stone-brick pools sit pinned at 100% (zero headroom).
-        for &r in &["electronic-circuit", "advanced-circuit", "stone-brick"] {
-            if util.get(r).map_or(false, |(u, _)| *u > 0.99) {
-                return false;
-            }
+    // Prevent grossly over-built expensive red-circuit/plastic sinks from hoarding during warmup.
+    for &sink in &["productivity-module", "low-density-structure", "processing-unit", "electric-furnace"] {
+        let cnt = rec_counts.get(sink).copied().unwrap_or(0);
+        let u = util.get(sink).copied().unwrap_or(0.0);
+        if cnt >= 2 && u < 0.62 * (cnt - 1) as f64 / cnt as f64 {
+            return false;
         }
     }
     true
@@ -776,14 +1022,171 @@ fn merge_shared_requesters(routed: &mut Layout, ctx: &Ctx<'_>) {
     }
 }
 
-/// Add extra connected, 2x2-gap-safe, powered roboports near high-traffic chests when
-/// charging utilization exceeds 0.50, then rebalance robots per port.
+/// Merge facing/nearby same-recipe `passive-provider-chest`s across shared alleys:
+/// if provider `p2` receives solely from machine `m2` (recipe `R`) and another provider
+/// `p1` (also receiving solely from recipe `R`, with <= 2 current feeders) is reachable
+/// from `m2` via a 1-tile powered bulk inserter, redirect `m2` into `p1` and delete `p2`.
+/// Cuts empty `bar = 1` warmup buffer volume in half without cross-item deadlock risk.
+fn merge_shared_providers(routed: &mut Layout, ctx: &Ctx<'_>) {
+    use std::collections::{HashMap, HashSet};
+    use factorio_layout::Role;
+    use crate::router::inserter_pickup_drop;
+
+    let p = ctx.protos;
+    let bulk = p.id("bulk-inserter").unwrap();
+    let mut tile_ent: HashMap<(i32, i32), factorio_layout::EntityId> = HashMap::new();
+    let mut blocked_tiles: HashSet<(i32, i32)> = HashSet::new();
+    let mut subs: Vec<(i32, i32)> = Vec::new();
+    let mut wagon_tiles: HashSet<(i32, i32)> = HashSet::new();
+    for id in routed.ids() {
+        let name = p.get(routed.proto(id)).name.as_str();
+        if name == "substation" {
+            subs.push(routed.pos(id));
+        }
+        if name == "cargo-wagon" {
+            for xy in routed.rect(p, id).tiles() {
+                wagon_tiles.insert(xy);
+                blocked_tiles.insert(xy);
+            }
+            continue;
+        }
+        let is_rail = matches!(name, "straight-rail" | "curved-rail-a" | "curved-rail-b" | "half-diagonal-rail" | "locomotive");
+        for xy in routed.rect(p, id).tiles() {
+            blocked_tiles.insert(xy);
+            if !is_rail {
+                tile_ent.insert(xy, id);
+            }
+        }
+    }
+    let is_powered = |x: i32, y: i32| -> bool {
+        subs.iter().any(|&(sx, sy)| x >= sx - 8 && x < sx + 10 && y >= sy - 8 && y < sy + 10)
+    };
+
+    // Map each passive-provider-chest to its (arm_id, producer_machine_id, recipe_id) feeders.
+    let mut prov_feeders: HashMap<factorio_layout::EntityId, Vec<(factorio_layout::EntityId, factorio_layout::EntityId, u32)>> = HashMap::new();
+    let mut wagon_chests: HashSet<factorio_layout::EntityId> = HashSet::new();
+    for id in routed.ids() {
+        let aname = p.get(routed.proto(id)).name.as_str();
+        if !matches!(aname, "inserter" | "fast-inserter" | "long-handed-inserter" | "bulk-inserter") {
+            continue;
+        }
+        let (ax, ay) = routed.pos(id);
+        let (pick, drop) = inserter_pickup_drop(aname, ax, ay, routed.dir(id));
+        if wagon_tiles.contains(&pick) {
+            if let Some(&dst) = tile_ent.get(&drop) {
+                wagon_chests.insert(dst);
+            }
+            continue;
+        }
+        let (Some(&src), Some(&dst)) = (tile_ent.get(&pick), tile_ent.get(&drop)) else { continue };
+        if p.get(routed.proto(src)).role == Role::Machine && p.get(routed.proto(dst)).name == "passive-provider-chest" {
+            if let Some(rid) = routed.recipe(src) {
+                prov_feeders.entry(dst).or_default().push((id, src, rid));
+            }
+        }
+    }
+
+    let mut prov_ids: Vec<factorio_layout::EntityId> = prov_feeders.keys().copied().collect();
+    prov_ids.sort();
+    let mut removed: HashSet<factorio_layout::EntityId> = HashSet::new();
+    let mut kept: HashSet<factorio_layout::EntityId> = HashSet::new();
+    let mut feeder_count: HashMap<factorio_layout::EntityId, usize> =
+        prov_feeders.iter().map(|(&k, v)| (k, v.len())).collect();
+    let mut prov_recipe: HashMap<factorio_layout::EntityId, u32> = HashMap::new();
+    for (&pid, feeders) in &prov_feeders {
+        if !wagon_chests.contains(&pid) && !feeders.is_empty() && feeders.iter().all(|f| f.2 == feeders[0].2) {
+            prov_recipe.insert(pid, feeders[0].2);
+        }
+    }
+
+    for p2 in prov_ids {
+        if removed.contains(&p2) || kept.contains(&p2) || wagon_chests.contains(&p2) {
+            continue;
+        }
+        let Some(feeders) = prov_feeders.get(&p2) else { continue };
+        if feeders.len() != 1 {
+            continue;
+        }
+        let (a2, m2, rid2) = feeders[0];
+        let m2_rect = routed.rect(p, m2);
+        let (a2x, a2y) = routed.pos(a2);
+        let (p2x, p2y) = routed.pos(p2);
+
+        let mut target: Option<(factorio_layout::EntityId, i32, i32, u8)> = None;
+        'search: for (dir, dx, dy) in [(0u8, 0, -1), (4, 1, 0), (8, 0, 1), (12, -1, 0)] {
+            // Arm at (ax, ay) picking from m2 at (ax+dx, ay+dy) drops into p1 at (ax-dx, ay-dy).
+            for (mx, my) in m2_rect.tiles() {
+                let (ax, ay) = (mx - dx, my - dy);
+                if m2_rect.contains_tile(ax, ay) || ax < 0 || ay < 0 || ax >= routed.width || ay >= routed.height {
+                    continue;
+                }
+                let (px, py) = (ax - dx, ay - dy);
+                let Some(&p1) = tile_ent.get(&(px, py)) else { continue };
+                if p1 == p2 || removed.contains(&p1) || wagon_chests.contains(&p1) {
+                    continue;
+                }
+                if prov_recipe.get(&p1) != Some(&rid2) {
+                    continue;
+                }
+                if feeder_count.get(&p1).copied().unwrap_or(0) >= 3 {
+                    continue;
+                }
+                if !is_powered(ax, ay) {
+                    continue;
+                }
+                if blocked_tiles.contains(&(ax, ay)) {
+                    match tile_ent.get(&(ax, ay)) {
+                        Some(&occ) if occ == a2 || occ == p2 => {}
+                        _ => continue,
+                    }
+                }
+                let (pick, drop) = inserter_pickup_drop("bulk-inserter", ax, ay, dir);
+                if !m2_rect.contains_tile(pick.0, pick.1) || drop != (px, py) {
+                    continue;
+                }
+                target = Some((p1, ax, ay, dir));
+                break 'search;
+            }
+        }
+
+        if let Some((p1, ax, ay, dir)) = target {
+            let old_a2_log = routed.logistics(a2).clone();
+            let old_p2_log = routed.logistics(p2).clone();
+            if let (Ok(old_a2), Ok(old_p2)) = (routed.remove(a2), routed.remove(p2)) {
+                if let Ok(new_arm) = routed.insert(p, EntitySpec::new(bulk, ax, ay, dir)) {
+                    tile_ent.remove(&(a2x, a2y));
+                    tile_ent.remove(&(p2x, p2y));
+                    blocked_tiles.remove(&(a2x, a2y));
+                    blocked_tiles.remove(&(p2x, p2y));
+                    tile_ent.insert((ax, ay), new_arm);
+                    blocked_tiles.insert((ax, ay));
+                    removed.insert(p2);
+                    kept.insert(p1);
+                    *feeder_count.entry(p1).or_default() += 1;
+                } else {
+                    if let Ok(id) = routed.insert(p, old_a2) {
+                        *routed.logistics_mut(id) = old_a2_log;
+                    }
+                    if let Ok(id) = routed.insert(p, old_p2) {
+                        *routed.logistics_mut(id) = old_p2_log;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Add extra connected, 2x2-gap-safe, powered roboports distributed across high-IPS
+/// traffic hotspots (stations + high-flow machine hubs) when charging utilization exceeds
+/// threshold, then rebalance robots per port.
 fn top_up_charging_roboports(
     routed: &mut Layout,
     ctx: &Ctx<'_>,
+    problem: &crate::router::RoutingProblem<'_>,
     extra: usize,
     total_ips: f64,
 ) -> usize {
+    use std::collections::HashMap;
     let p = ctx.protos;
     let rp_id = p.id("roboport").unwrap();
     let (w, h) = (routed.width, routed.height);
@@ -794,9 +1197,25 @@ fn top_up_charging_roboports(
     let mut occ = vec![false; (w * h) as usize];
     let mut rps: Vec<(i32, i32)> = Vec::new();
     let mut subs: Vec<(i32, i32)> = Vec::new();
-    let mut hot_x = 0.0f64;
-    let mut hot_y = 0.0f64;
-    let mut hot_n = 0.0f64;
+    let mut entity_ips: HashMap<factorio_layout::EntityId, f64> = HashMap::new();
+    for d in &problem.item_demands {
+        if d.required_ips <= 1e-6 {
+            continue;
+        }
+        if !d.consumers.is_empty() {
+            let s = d.required_ips / d.consumers.len() as f64;
+            for &cid in &d.consumers {
+                *entity_ips.entry(cid).or_default() += s;
+            }
+        }
+        if !d.producers.is_empty() {
+            let s = d.required_ips / d.producers.len() as f64;
+            for &pid in &d.producers {
+                *entity_ips.entry(pid).or_default() += s;
+            }
+        }
+    }
+    let mut hotspots: Vec<(f64, f64, f64)> = Vec::new();
     for id in routed.ids() {
         let name = p.get(routed.proto(id)).name.as_str();
         let (ex, ey) = routed.pos(id);
@@ -804,10 +1223,13 @@ fn top_up_charging_roboports(
             rps.push((ex, ey));
         } else if name == "substation" {
             subs.push((ex, ey));
-        } else if matches!(name, "passive-provider-chest" | "requester-chest") {
-            hot_x += ex as f64;
-            hot_y += ey as f64;
-            hot_n += 1.0;
+        } else if name == "cargo-wagon" {
+            // Wagon unloading zones generate the heaviest concentrated bot departure/return traffic.
+            hotspots.push((ex as f64 + 3.0, ey as f64 + 1.0, 45.0));
+        } else if let Some(&w_ips) = entity_ips.get(&id) {
+            if w_ips >= 2.0 {
+                hotspots.push((ex as f64 + 1.5, ey as f64 + 1.5, w_ips));
+            }
         }
         for (tx, ty) in routed.rect(p, id).tiles() {
             if tx >= 0 && ty >= 0 && tx < w && ty < h {
@@ -818,13 +1240,27 @@ fn top_up_charging_roboports(
     if rps.is_empty() || subs.is_empty() {
         return 0;
     }
-    let (cx, cy) = if hot_n > 0.0 { (hot_x / hot_n, hot_y / hot_n) } else { (w as f64 * 0.5, h as f64 * 0.5) };
+    if hotspots.is_empty() {
+        hotspots.push((w as f64 * 0.5, h as f64 * 0.5, 10.0));
+    }
     let powered = |x: i32, y: i32| -> bool {
         // Substation 2x2 at (sx, sy) supplies [sx-8..sx+10) x [sy-8..sy+10); roboport 4x4 intersects it.
         subs.iter().any(|&(sx, sy)| x < sx + 10 && x + 4 > sx - 8 && y < sy + 10 && y + 4 > sy - 8)
     };
     let mut added = 0;
     for _ in 0..extra {
+        // Compute current local roboport coverage near each hotspot so new ports spread out
+        // across EVERY busy station & circuit hub instead of piling up in one spot.
+        let hs_pressure: Vec<(f64, f64, f64)> = hotspots
+            .iter()
+            .map(|&(hx, hy, wt)| {
+                let cov: f64 = rps
+                    .iter()
+                    .map(|&(rx, ry)| 1.0 / (1.0 + ((rx as f64 + 2.0 - hx).hypot(ry as f64 + 2.0 - hy) / 14.0).powi(2)))
+                    .sum();
+                (hx, hy, wt / (0.5 + cov))
+            })
+            .collect();
         let mut best: Option<(f64, i32, i32)> = None;
         for y in ylo..=yhi {
             for x in xlo..=xhi {
@@ -837,9 +1273,13 @@ fn top_up_charging_roboports(
                 if !rps.iter().any(|&(rx, ry)| (rx - x).abs() <= 50 && (ry - y).abs() <= 50) {
                     continue;
                 }
-                let d = (x as f64 + 2.0 - cx).hypot(y as f64 + 2.0 - cy);
-                if best.map_or(true, |b| d < b.0) {
-                    best = Some((d, x, y));
+                let (cx, cy) = (x as f64 + 2.0, y as f64 + 2.0);
+                let score: f64 = hs_pressure
+                    .iter()
+                    .map(|&(hx, hy, pr)| pr / ((cx - hx).hypot(cy - hy) + 8.0))
+                    .sum();
+                if best.map_or(true, |b| score > b.0) {
+                    best = Some((score, x, y));
                 }
             }
         }
@@ -856,8 +1296,9 @@ fn top_up_charging_roboports(
     }
     if added > 0 {
         let rp_ids: Vec<_> = routed.ids().filter(|&id| p.get(routed.proto(id)).name == "roboport").collect();
-        let desired_total = (total_ips * 2.8).ceil().max(80.0) as u32;
-        let per_port = ((desired_total + rp_ids.len() as u32 - 1) / rp_ids.len() as u32).clamp(35, 75);
+        let fleet_factor = (0.018 * (routed.width + routed.height) as f64).max(3.2);
+        let desired_total = (total_ips * fleet_factor).ceil().max(80.0) as u32;
+        let per_port = ((desired_total + rp_ids.len() as u32 - 1) / rp_ids.len() as u32).clamp(40, 90);
         for rp in rp_ids {
             routed.logistics_mut(rp).robots = per_port;
         }
@@ -865,10 +1306,9 @@ fn top_up_charging_roboports(
     added
 }
 
-/// Merge shared facing requester chests, clamp internal provider chests to `bar = 1`
-/// (preventing surplus pack branches from hoarding shared intermediates during live
-/// warmup), scale requester buffers to ~18s of flow + 3x recipe inputs, and size bot
-/// fleets to 35..=75 per roboport so charging pads stay unsaturated.
+/// Merge shared facing requester & same-recipe provider chests, clamp internal provider
+/// chests to `bar = 1`, size lab requesters to 4 packs/lab and intermediate requesters
+/// to ~12s of flow + 2.5x recipe inputs, and balance bots per roboport (35..=75).
 fn scale_live_logistics(
     routed: &mut Layout,
     ctx: &Ctx<'_>,
@@ -879,6 +1319,7 @@ fn scale_live_logistics(
     use crate::router::inserter_pickup_drop;
 
     merge_shared_requesters(routed, ctx);
+    merge_shared_providers(routed, ctx);
 
     // Sum per-(consumer, item) required ips from the LP routing demands.
     let mut consumer_ips: HashMap<(factorio_layout::EntityId, &str), f64> = HashMap::new();
@@ -918,9 +1359,10 @@ fn scale_live_logistics(
         }
     }
 
-    // Collect consumer rate and min craft buffer per (requester_chest, item), plus wagon chests.
+    // Collect consumer rate, min craft buffer, and lab feeder count per requester chest.
     let mut req_rate: HashMap<(factorio_layout::EntityId, String), f64> = HashMap::new();
     let mut req_min_craft: HashMap<(factorio_layout::EntityId, String), u32> = HashMap::new();
+    let mut req_labs: HashMap<factorio_layout::EntityId, HashSet<factorio_layout::EntityId>> = HashMap::new();
     let mut wagon_chests: HashSet<factorio_layout::EntityId> = HashSet::new();
     for id in routed.ids() {
         let aname = ctx.protos.get(routed.proto(id)).name.as_str();
@@ -944,6 +1386,9 @@ fn scale_live_logistics(
         if ctx.protos.get(routed.proto(dst)).role != Role::Machine {
             continue;
         }
+        if ctx.protos.get(routed.proto(dst)).name == "lab" {
+            req_labs.entry(src).or_default().insert(dst);
+        }
         let r_ings: HashMap<&str, f64> = routed
             .recipe(dst)
             .and_then(|rid| ctx.recipes.get(rid))
@@ -955,7 +1400,7 @@ fn scale_live_logistics(
             }
             if let Some(&amt) = r_ings.get(item.as_str()) {
                 let e = req_min_craft.entry((src, item.clone())).or_default();
-                *e = (*e).max((amt * 3.5).ceil() as u32);
+                *e = (*e).max((amt * 2.5).ceil() as u32);
             }
         }
     }
@@ -969,18 +1414,27 @@ fn scale_live_logistics(
         if !matches!(name, "requester-chest" | "buffer-chest") {
             continue;
         }
+        let n_labs = req_labs.get(&id).map_or(0, |s| s.len() as u32);
         let mut reqs = routed.logistics(id).requests.clone();
         let mut changed = false;
         for (item, count) in &mut reqs {
             let rate = req_rate.get(&(id, item.clone())).copied().unwrap_or(0.0);
             let min_c = req_min_craft.get(&(id, item.clone())).copied().unwrap_or(0);
             let want = if item.ends_with("-science-pack") {
-                (*count).max(10)
+                (4 * n_labs.max(1)).clamp(4, 16)
             } else {
-                let buffered = (rate * 18.0).ceil() as u32;
-                (*count).max(buffered).max(min_c).clamp(6, 500)
+                let secs = if matches!(
+                    item.as_str(),
+                    "stone" | "stone-brick" | "steel-plate" | "stone-wall" | "electric-furnace" | "piercing-rounds-magazine"
+                ) {
+                    16.0
+                } else {
+                    12.0
+                };
+                let buffered = (rate * secs).ceil() as u32;
+                buffered.max(min_c).clamp(6, 400)
             };
-            if want > *count {
+            if want != *count {
                 *count = want;
                 changed = true;
             }
@@ -990,10 +1444,12 @@ fn scale_live_logistics(
         }
     }
 
-    // Balance robots per roboport cleanly (35..=75) to match 4-pad charging physics.
+    // Balance robots per roboport cleanly (40..=90), scaling fleet with stamp span so
+    // larger twin-station layouts never hit fleet cycle-time starvation.
     if !roboports.is_empty() {
-        let desired_total = (total_ips * 2.8).ceil().max(80.0) as u32;
-        let per_port = ((desired_total + roboports.len() as u32 - 1) / roboports.len() as u32).clamp(35, 75);
+        let fleet_factor = (0.018 * (routed.width + routed.height) as f64).max(3.2);
+        let desired_total = (total_ips * fleet_factor).ceil().max(80.0) as u32;
+        let per_port = ((desired_total + roboports.len() as u32 - 1) / roboports.len() as u32).clamp(40, 90);
         for rp in roboports {
             routed.logistics_mut(rp).robots = per_port;
         }

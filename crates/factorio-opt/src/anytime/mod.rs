@@ -118,7 +118,7 @@ pub fn run(ctx: &Ctx<'_>, cfg: &Config, mut archive: Archive) -> Archive {
                     let mut gpu = 0;
                     let mut improved = (false, false);
                     let live_ok = |lay: &factorio_layout::Layout, gr: &crate::synth::FactoryGrade| {
-                        gr.valid && gr.bot_charging_utilization <= 0.75 && realize::live_balance_ok(lay, ctx)
+                        gr.valid && gr.bot_charging_utilization <= 0.55 && realize::live_balance_ok(lay, ctx)
                     };
                     if live_ok(&routed, &grade) {
                         improved = shared.lock().unwrap().insert(Elite::from_grade(g.clone(), &grade));

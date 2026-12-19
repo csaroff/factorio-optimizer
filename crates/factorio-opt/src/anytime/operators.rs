@@ -224,7 +224,7 @@ pub fn split_stations(
         kind: kind0,
         w1_cargo: vec![c("copper-plate", 100)],
         w2_cargo: vec![c("iron-plate", 100)],
-        arms: if kind0 == StationKind::PullOffSiding { (8, 8) } else { (5, 5) },
+        arms: if kind0 == StationKind::PullOffSiding { (10, 10) } else { (5, 5) },
     };
     let s1 = StationGene {
         track_idx: track1,
@@ -232,7 +232,7 @@ pub fn split_stations(
         kind: kind1,
         w1_cargo: vec![c("stone", 100), c("coal", 75)],
         w2_cargo: vec![c("steel-plate", 100), c("space-science-pack", 16)],
-        arms: if kind1 == StationKind::PullOffSiding { (6, 6) } else { (5, 4) },
+        arms: if kind1 == StationKind::PullOffSiding { (8, 6) } else { (5, 4) },
     };
     (s0, s1)
 }
@@ -298,8 +298,8 @@ pub fn seed_genome(ctx: &Ctx<'_>, regime: usize, rng: &mut ChaCha8Rng) -> Factor
     };
     let ty = ((rng.gen_range(8..(height / 4).max(10))) / 2) * 2;
     g.tracks.push(ty);
-    let kind = if reg == 2 && rng.gen_bool(0.3) { StationKind::DirectThrough } else { StationKind::PullOffSiding };
-    let span = if kind == StationKind::PullOffSiding { 68 } else { 26 };
+    let kind = StationKind::PullOffSiding;
+    let span = 68;
     if two {
         let ty2 = (ty + rng.gen_range(12..22)).min(height - 14);
         g.tracks.push(ty2);
@@ -404,23 +404,48 @@ pub fn mutate(
         }
         "rebalance" => {
             if let Some(u) = util {
-                // Add headroom to the tightest shared intermediate or oil recipe.
-                if let Some((&r, _)) = HEADROOM_RECIPES
+                // Add headroom to the tightest shared upstream pool (prioritizing brick/gear/plastic/circuits).
+                const PRIORITY_POOLS: &[(&str, f64)] = &[
+                    ("stone-brick", 0.88),
+                    ("iron-gear-wheel", 0.88),
+                    ("plastic-bar", 0.90),
+                    ("advanced-circuit", 0.90),
+                    ("electronic-circuit", 0.90),
+                ];
+                let tight = PRIORITY_POOLS
                     .iter()
-                    .filter_map(|r| u.get(*r).map(|(x, _)| (r, *x)))
-                    .filter(|&(_, x)| x > 0.90)
+                    .filter_map(|&(r, thresh)| u.get(r).and_then(|(x, _)| (*x > thresh).then_some((r, *x - thresh))))
                     .max_by(|a, b| a.1.total_cmp(&b.1))
-                {
+                    .map(|(r, _)| r)
+                    .or_else(|| {
+                        HEADROOM_RECIPES
+                            .iter()
+                            .filter_map(|r| u.get(*r).map(|(x, _)| (*r, *x)))
+                            .filter(|&(_, x)| x > 0.92)
+                            .max_by(|a, b| a.1.total_cmp(&b.1))
+                            .map(|(r, _)| r)
+                    });
+                if let Some(r) = tight {
                     let near: Vec<_> = g.machines.iter().filter(|m| m.recipe.as_deref() == Some(r)).collect();
                     let (x, y, modules) = near.choose(rng).map(|m| (m.x, m.y, m.modules)).unwrap_or((g.width / 2, g.height / 2, ModuleChoice::Speed));
                     g.machines.push(MachineGene { x: x + rng.gen_range(-6..=6), y: y + rng.gen_range(-6..=6), dir: 0, recipe: Some(r.to_owned()), modules, dock: [0, 8][rng.gen_range(0..2)] });
                 }
-                // Trim over-built science pack assemblers that hoard circuits during warmup.
+                // Trim over-built science pack assemblers and red-circuit sinks that hoard during warmup.
                 for &pk in PRODUCED_SCIENCE_PACKS {
                     if u.get(pk).map_or(false, |(x, _)| *x < 0.72) {
                         let cnt = g.machines.iter().filter(|m| m.recipe.as_deref() == Some(pk)).count();
                         if cnt > 1 {
                             if let Some(idx) = g.machines.iter().rposition(|m| m.recipe.as_deref() == Some(pk)) {
+                                g.machines.remove(idx);
+                            }
+                        }
+                    }
+                }
+                for &sink in &["productivity-module", "low-density-structure", "processing-unit", "electric-furnace"] {
+                    if u.get(sink).map_or(false, |(x, _)| *x < 0.62) {
+                        let cnt = g.machines.iter().filter(|m| m.recipe.as_deref() == Some(sink)).count();
+                        if cnt > 1 {
+                            if let Some(idx) = g.machines.iter().rposition(|m| m.recipe.as_deref() == Some(sink)) {
                                 g.machines.remove(idx);
                             }
                         }
@@ -574,16 +599,29 @@ pub fn mutate(
                     s.kind = if s.kind == StationKind::PullOffSiding { StationKind::DirectThrough } else { StationKind::PullOffSiding };
                 }
                 2 if g.stations.len() < 3 => {
-                    // Add a station: same track (if room) or a new track.
-                    let mut s = g.stations[si].clone();
-                    if rng.gen_bool(0.5) {
-                        g.tracks.push(g.tracks[s.track_idx] + rng.gen_range(14..30));
-                        s.track_idx = g.tracks.len() - 1;
-                        g.height += 14;
+                    if g.stations.len() == 1 && rng.gen_bool(0.75) {
+                        // Upgrade a single 6-item station into twin PullOffSiding stations
+                        // (Metals + Materials) on two tracks to unlock high-SPM 2x2 train cadence.
+                        let ty0 = g.tracks[0];
+                        let ty1 = (ty0 + rng.gen_range(14..24)).min(g.height - 14);
+                        g.tracks.push(ty1);
+                        let x0 = g.stations[0].x.clamp(2, (g.width - 72).max(3));
+                        let x1 = rng.gen_range(2..=(g.width - 72).max(3));
+                        let (s0, s1) = split_stations(0, x0, g.tracks.len() - 1, x1, StationKind::PullOffSiding, StationKind::PullOffSiding);
+                        g.stations = vec![s0, s1];
+                        g.height = (g.height + 14).min(158);
                     } else {
-                        s.x = rng.gen_range(0..g.width);
+                        // Add a station: same track (if room) or a new track.
+                        let mut s = g.stations[si].clone();
+                        if rng.gen_bool(0.5) {
+                            g.tracks.push(g.tracks[s.track_idx] + rng.gen_range(14..30));
+                            s.track_idx = g.tracks.len() - 1;
+                            g.height += 14;
+                        } else {
+                            s.x = rng.gen_range(0..g.width);
+                        }
+                        g.stations.push(s);
                     }
-                    g.stations.push(s);
                 }
                 _ if g.stations.len() > 1 => {
                     g.stations.remove(si);

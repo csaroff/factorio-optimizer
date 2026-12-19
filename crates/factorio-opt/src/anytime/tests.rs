@@ -259,7 +259,7 @@ fn lopsided_science_packs_fail_live_balance_and_prune_preserves_headroom() {
     let (catalog, protos, recipes) = setup();
     let c = ctx(&catalog, &protos, &recipes);
     let mut rng = ChaCha8Rng::seed_from_u64(23);
-    let mut g = (0..25)
+    let mut g = (0..60)
         .find_map(|i| {
             let mut g = operators::seed_genome(&c, i % 5, &mut rng);
             let (lay, gr) = realize::evaluate(&mut g, &c, "bal")?;
