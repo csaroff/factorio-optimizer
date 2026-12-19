@@ -59,6 +59,7 @@ pub fn run(ctx: &Ctx<'_>, cfg: &Config, mut archive: Archive) -> Archive {
     let stop = AtomicBool::new(false);
     let seq = AtomicU64::new(0);
     let accel = metal_search::Accel::new(ctx, cfg.use_metal);
+    let beacons = metal_search::BeaconSearch::new(ctx, cfg.use_metal);
     let mut history = cfg.out.as_ref().map(|d| {
         std::fs::create_dir_all(d).ok();
         let path = d.join("history.csv");
@@ -71,7 +72,7 @@ pub fn run(ctx: &Ctx<'_>, cfg: &Config, mut archive: Archive) -> Archive {
     });
     std::thread::scope(|s| {
         for t in 0..cfg.threads.max(1) {
-            let (shared, bandit, stop, seq, accel) = (&shared, &bandit, &stop, &seq, &accel);
+            let (shared, bandit, stop, seq, accel, beacons) = (&shared, &bandit, &stop, &seq, &accel, &beacons);
             s.spawn(move || {
                 let mut rng = ChaCha8Rng::seed_from_u64(cfg.seed ^ (t as u64 * 0x9E37_79B9) ^ (prior as u64));
                 while !stop.load(Ordering::Relaxed) {
@@ -104,9 +105,14 @@ pub fn run(ctx: &Ctx<'_>, cfg: &Config, mut archive: Archive) -> Archive {
                     if grade.valid {
                         improved = shared.lock().unwrap().insert(Elite::from_grade(g.clone(), &grade));
                         // Metal polish: module swap on the routed layout, then re-verify.
-                        if rng.gen_bool(0.3) {
+                        if rng.gen_bool(0.4) {
                             let mut g2 = g.clone();
-                            let (k, used) = accel.polish(ctx, &mut g2, &routed);
+                            // Alternate the layout-level beacon search and the module swap kernel.
+                            let (k, used) = if rng.gen_bool(0.6) {
+                                beacons.polish(ctx, &mut g2, &routed, &mut rng)
+                            } else {
+                                accel.polish(ctx, &mut g2, &routed)
+                            };
                             if used { gpu = k; }
                             if g2 != g {
                                 if let Some((_, gr2)) = realize::evaluate(&mut g2, ctx, "polish") {

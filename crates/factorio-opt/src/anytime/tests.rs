@@ -88,7 +88,8 @@ fn checkpoint_round_trip_preserves_archive_and_hv() {
     a.save(&dir).unwrap();
     let b = Archive::load(&dir).unwrap();
     assert_eq!(a.all().count(), b.all().count());
-    assert_eq!(a.ref_hv(), b.ref_hv());
+    // HV sums over a re-sorted front; allow float reassociation only.
+    assert!((a.ref_hv() - b.ref_hv()).abs() < 1e-12);
     assert_eq!(a.evals, b.evals);
     // Resuming keeps every prior elite (or a dominator) and accumulates counters.
     let hv0 = b.ref_hv();
@@ -105,8 +106,17 @@ fn metal_bridge_polish_and_cpu_fallback() {
     let (catalog, protos, recipes) = setup();
     let c = ctx(&catalog, &protos, &recipes);
     let mut rng = ChaCha8Rng::seed_from_u64(11);
-    let mut g = operators::seed_genome(&c, 2, &mut rng);
-    let base = realize::realize_base(&mut g, &c).expect("realize");
+    // Score on a routed (powered) layout: the proposal bridge only models powered machines.
+    let (g, base) = (0..20)
+        .find_map(|_| {
+            let mut g = operators::seed_genome(&c, 2, &mut rng);
+            let (l, _) = realize::evaluate(&mut g, &c, "t")?;
+            Some((g, l))
+        })
+        .expect("a routed seed");
+    let bs = metal_search::BeaconSearch::new(&c, false);
+    let (n_b, _) = bs.polish(&c, &mut g.clone(), &base, &mut rng);
+    assert!(n_b > 1, "beacon search scored no candidates");
     let cpu = metal_search::Accel::new(&c, false);
     let (n_cpu, used_cpu) = cpu.polish(&c, &mut g.clone(), &base);
     assert!(n_cpu > 1);
@@ -117,4 +127,17 @@ fn metal_bridge_polish_and_cpu_fallback() {
     if cfg!(target_os = "macos") {
         eprintln!("metal used: {used}");
     }
+}
+
+/// Dock strips: a machine docking south may share its chest row with a machine docking
+/// north two rows lower (3-tile alley), and machines may sit flush on non-dock sides.
+#[test]
+fn dock_strips_allow_flush_neighbours_and_shared_alleys() {
+    let (a, c) = realize::strip_rows(10, 10, 3, 8);
+    assert_eq!(a, (10, 13, 3, 1));
+    assert_eq!(c, (10, 14, 3, 1));
+    // Facing machine at y=16 docking north: its chest row is y=14, the same alley tile row.
+    let (a2, c2) = realize::strip_rows(10, 16, 3, 0);
+    assert_eq!(c2.1, c.1);
+    assert_ne!(a2.1, a.1);
 }

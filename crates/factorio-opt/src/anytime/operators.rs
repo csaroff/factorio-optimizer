@@ -98,9 +98,9 @@ fn sizing_layout(ctx: &Ctx<'_>, machines: &[MachineGene]) -> Layout {
 pub fn size_fleet(ctx: &Ctx<'_>, target_spm: f64, nonprod: ModuleChoice, rng: &mut ChaCha8Rng) -> Vec<MachineGene> {
     let mut ms: Vec<MachineGene> = required_recipes(ctx)
         .into_iter()
-        .map(|r| MachineGene { x: 0, y: 0, dir: 0, recipe: Some(r), modules: nonprod })
+        .map(|r| MachineGene { x: 0, y: 0, dir: 0, recipe: Some(r), modules: nonprod, dock: 0 })
         .collect();
-    ms.push(MachineGene { x: 0, y: 0, dir: 0, recipe: None, modules: nonprod });
+    ms.push(MachineGene { x: 0, y: 0, dir: 0, recipe: None, modules: nonprod, dock: 0 });
     for _ in 0..400 {
         let Some((spm, util)) = lp_report(&sizing_layout(ctx, &ms), ctx) else { break };
         if spm >= target_spm {
@@ -111,7 +111,7 @@ pub fn size_fleet(ctx: &Ctx<'_>, target_spm: f64, nonprod: ModuleChoice, rng: &m
         let lab_bound = pick.is_empty();
         let choice = pick.choose(rng).cloned();
         let recipe = if lab_bound { None } else { choice };
-        ms.push(MachineGene { x: 0, y: 0, dir: 0, recipe, modules: nonprod });
+        ms.push(MachineGene { x: 0, y: 0, dir: 0, recipe, modules: nonprod, dock: 0 });
     }
     ms
 }
@@ -176,8 +176,8 @@ pub fn seed_genome(ctx: &Ctx<'_>, regime: usize, rng: &mut ChaCha8Rng) -> Factor
         _ => ModuleChoice::Speed,
     };
     let mut machines = size_fleet(ctx, target, nonprod, rng);
-    let spacing = match regime { 0 | 1 => rng.gen_range(3..=4), _ => rng.gen_range(2..=3) };
-    let area: i32 = machines.iter().map(|m| { let s = footprint(ctx, m.recipe.as_deref()) + spacing + 2; s * s }).sum();
+    let spacing = rng.gen_range(1..=3);
+    let area: i32 = machines.iter().map(|m| { let s = footprint(ctx, m.recipe.as_deref()); (s + spacing) * (s + spacing + 3) }).sum();
     let bcn_density = match regime { 0 => 0.0, 1 => rng.gen_range(0.0..0.2), 2 => rng.gen_range(0.3..0.7), _ => rng.gen_range(0.8..1.6) };
     let area = (area as f64 * (rng.gen_range(0.85..1.3) + bcn_density * 0.5)) as i32 + 1200;
     let aspect = rng.gen_range(0.7..1.5);
@@ -211,6 +211,7 @@ pub fn seed_genome(ctx: &Ctx<'_>, regime: usize, rng: &mut ChaCha8Rng) -> Factor
     }
     let homes = recipe_homes(ctx, &g, rng);
     for m in &mut machines {
+        m.dock = [0, 8][rng.gen_range(0..2)];
         let (hx, hy) = homes[&m.recipe];
         m.x = hx + rng.gen_range(-3..=3);
         m.y = hy + rng.gen_range(-3..=3);
@@ -253,7 +254,7 @@ pub fn mutate(
                 let near = g.machines.iter().filter(|m| m.recipe == recipe).collect::<Vec<_>>();
                 let (x, y) = near.choose(rng).map(|m| (m.x, m.y)).unwrap_or((g.width / 2, g.height / 2));
                 let modules = g.machines.iter().find(|m| m.recipe.as_deref().is_some_and(|r| !ctx.catalog.recipes[r].allow_productivity)).map(|m| m.modules).unwrap_or(ModuleChoice::Speed);
-                g.machines.push(MachineGene { x: x + rng.gen_range(-8..=8), y: y + rng.gen_range(-8..=8), dir: 0, recipe, modules });
+                g.machines.push(MachineGene { x: x + rng.gen_range(-8..=8), y: y + rng.gen_range(-8..=8), dir: 0, recipe, modules, dock: [0, 8][rng.gen_range(0..2)] });
             }
             if rng.gen_bool(0.5) {
                 g.width += 2;
@@ -281,6 +282,9 @@ pub fn mutate(
                     g.machines[i].x += rng.gen_range(-10..=10);
                     g.machines[i].y += rng.gen_range(-10..=10);
                     g.machines[i].dir = [0, 4, 8, 12][rng.gen_range(0..4)];
+                    if rng.gen_bool(0.3) {
+                        g.machines[i].dock = [0, 4, 8, 12][rng.gen_range(0..4)];
+                    }
                 } else {
                     let i = rng.gen_range(0..g.beacons.len());
                     g.beacons[i].x += rng.gen_range(-6..=6);
@@ -300,11 +304,19 @@ pub fn mutate(
                 }
             }).collect();
             if let Some(&j) = consumers.choose(rng) {
-                let s = footprint(ctx, g.machines[j].recipe.as_deref());
-                let gap = g.spacing + s;
-                let (dx, dy) = [(gap, 0), (-gap - 1, 0), (0, gap), (0, -gap - 1)][rng.gen_range(0..4)];
+                // Exactly one free tile between footprints along a shared edge: realization
+                // wires bulk inserters across it (emergent DI). Docks face away from the gap.
+                let sj = footprint(ctx, g.machines[j].recipe.as_deref());
+                let si = footprint(ctx, Some(r.as_str()));
+                let k = rng.gen_range(0..4);
+                let (dx, dy, dock) = [(sj + 1, 0, 0), (-si - 1, 0, 0), (0, sj + 1, 8), (0, -si - 1, 0)][k];
                 g.machines[i].x = g.machines[j].x + dx;
                 g.machines[i].y = g.machines[j].y + dy;
+                g.machines[i].dock = dock;
+                if k >= 2 {
+                    g.machines[j].dock = 8 - dock;
+                }
+                g.allow_di = true;
             }
         }
         "lns_window" => {
@@ -315,11 +327,16 @@ pub fn mutate(
             let inside = |x: i32, y: i32| x >= x0 && x < x0 + k && y >= y0 && y < y0 + k;
             let mut idx: Vec<usize> = (0..g.machines.len()).filter(|&i| inside(g.machines[i].x, g.machines[i].y)).collect();
             idx.shuffle(rng);
+            // Repack as facing row pairs: the upper row docks south, the lower north, so
+            // both share one 3-tile alley; `gap` free rows between pairs host beacons.
             let cols = (idx.len() as f64).sqrt().ceil().max(1.0) as i32;
-            let step = 3 + g.spacing + 2;
+            let step = 3 + g.spacing;
+            let gap = rng.gen_range(0..=4);
             for (n, &i) in idx.iter().enumerate() {
+                let row = n as i32 / cols;
                 g.machines[i].x = x0 + (n as i32 % cols) * step;
-                g.machines[i].y = y0 + (n as i32 / cols) * step;
+                g.machines[i].y = y0 + (row / 2) * (9 + gap) + (row % 2) * 6;
+                g.machines[i].dock = if row % 2 == 0 { 8 } else { 0 };
             }
             for b in g.beacons.iter_mut().filter(|b| inside(b.x, b.y)) {
                 b.x = x0 + rng.gen_range(0..k);

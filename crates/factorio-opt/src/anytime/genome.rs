@@ -48,6 +48,10 @@ pub struct MachineGene {
     /// `None` = lab.
     pub recipe: Option<String>,
     pub modules: ModuleChoice,
+    /// Side that carries the 2-tile inserter + chest service strip (0 N, 4 E, 8 S, 12 W).
+    /// The other three sides may sit flush against machines or beacons.
+    #[serde(default)]
+    pub dock: u8,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -66,7 +70,7 @@ pub struct FactoryGenome {
     pub stations: Vec<StationGene>,
     pub machines: Vec<MachineGene>,
     pub beacons: Vec<BeaconGene>,
-    /// Minimum free tiles between machine footprints (routing room).
+    /// Extra free tiles between machine footprints beyond dock strips (0 = flush).
     pub spacing: i32,
     /// Dock ring kept free of beacons around each machine (1 or 2).
     pub beacon_clear: i32,
@@ -86,7 +90,10 @@ impl FactoryGenome {
     pub fn normalize(&mut self) {
         self.width = (self.width.clamp(80, 158) / 2) * 2;
         self.height = (self.height.clamp(60, 158) / 2) * 2;
-        self.spacing = self.spacing.clamp(1, 6);
+        self.spacing = self.spacing.clamp(0, 6);
+        for m in &mut self.machines {
+            m.dock = (m.dock / 4 % 4) * 4;
+        }
         self.beacon_clear = self.beacon_clear.clamp(1, 2);
         let hmax = self.height - 14;
         for t in &mut self.tracks {

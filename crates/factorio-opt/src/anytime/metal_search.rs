@@ -91,3 +91,147 @@ impl Accel {
         (props.len() as u64, gpu)
     }
 }
+
+/// Layout-level beacon search on the batch kernel: one candidate per beacon removal and
+/// per (free 3x3 site, speed/efficiency) addition, all scored in one GPU batch. The
+/// best non-overlapping moves by marginal weighted-speed vs power (genome focus) are
+/// written back into the genome; full routing + verification still decides.
+pub struct BeaconSearch {
+    bridge: Option<factorio_metal::LayoutBridge>,
+    pub use_metal: bool,
+}
+
+#[cfg(target_os = "macos")]
+thread_local! {
+    static METAL: Option<factorio_metal::MetalEvaluator> = factorio_metal::MetalEvaluator::new().ok();
+}
+
+impl BeaconSearch {
+    pub fn new(ctx: &Ctx<'_>, use_metal: bool) -> Self {
+        Self { bridge: factorio_metal::LayoutBridge::from_catalog(ctx.protos, ctx.catalog).ok(), use_metal }
+    }
+
+    fn score(&self, batch: &factorio_metal::CandidateBatch) -> (Vec<factorio_metal::GpuScore>, bool) {
+        #[cfg(target_os = "macos")]
+        if self.use_metal {
+            if let Some(s) = METAL.with(|m| m.as_ref().and_then(|m| m.eval(batch).ok())) {
+                return (s, true);
+            }
+        }
+        (factorio_metal::evaluate_cpu(batch), false)
+    }
+
+    pub fn polish(&self, ctx: &Ctx<'_>, g: &mut FactoryGenome, routed: &Layout, rng: &mut impl rand::Rng) -> (u64, bool) {
+        use factorio_layout::Role;
+        use factorio_metal::{BeaconBonuses, PackedBeacon};
+        let Some(bridge) = &self.bridge else { return (0, false) };
+        let Ok(b0) = bridge.convert(routed) else { return (0, false) };
+        let base = b0.candidate;
+        let p = ctx.protos;
+        let (w, h) = (routed.width, routed.height);
+        let mut occ = vec![false; (w * h) as usize];
+        let mut machines = Vec::new();
+        for id in routed.ids() {
+            let r = routed.rect(p, id);
+            for (x, y) in r.tiles() {
+                if x >= 0 && y >= 0 && x < w && y < h {
+                    occ[(y * w + x) as usize] = true;
+                }
+            }
+            if p.get(routed.proto(id)).role == Role::Machine {
+                machines.push(r);
+            }
+        }
+        let fx = |n: &str| {
+            let e = p.modules[p.module_id(n).unwrap() as usize].effect;
+            (2.0 * e.speed as f32 / 1000.0, 2.0 * e.consumption as f32 / 1000.0)
+        };
+        let (ss, sc) = fx("speed-module-2");
+        let (es, ec) = fx("efficiency-module-2");
+        // Candidate sites: free 3x3 squares whose 9x9 supply box touches >= 2 machines.
+        let mut sites = Vec::new();
+        for y in 0..h - 2 {
+            for x in 0..w - 2 {
+                if !(y..y + 3).all(|ty| (x..x + 3).all(|tx| !occ[(ty * w + tx) as usize])) {
+                    continue;
+                }
+                let sup = factorio_layout::Rect::new(x - 3, y - 3, 9, 9);
+                let n = machines.iter().filter(|m| m.intersects(&sup)).count();
+                if n >= 2 {
+                    sites.push((n, rng.gen::<u32>(), x, y));
+                }
+            }
+        }
+        sites.sort_by_key(|s| (std::cmp::Reverse(s.0), s.1));
+        sites.truncate(160);
+        let mut cands = vec![base.clone()];
+        let mut meta: Vec<Option<(bool, i32, i32, usize, ModuleChoice)>> = vec![None];
+        for (i, b) in base.beacons.iter().enumerate() {
+            let mut c = base.clone();
+            c.beacons.remove(i);
+            cands.push(c);
+            meta.push(Some((false, b.x as i32, b.y as i32, i, ModuleChoice::Empty)));
+        }
+        for &(_, _, x, y) in &sites {
+            for (mc, s, c) in [(ModuleChoice::Speed, ss, sc), (ModuleChoice::Efficiency, es, ec)] {
+                let mut cand = base.clone();
+                cand.beacons.push(PackedBeacon::new(x as u16, y as u16, BeaconBonuses::new(s, 0.0, c)));
+                cands.push(cand);
+                meta.push(Some((true, x, y, 0, mc)));
+            }
+        }
+        if cands.len() > 512 {
+            cands.truncate(512);
+            meta.truncate(512);
+        }
+        let mut batch = factorio_metal::CandidateBatch::new();
+        for c in &cands {
+            if batch.push(c).is_err() {
+                return (0, false);
+            }
+        }
+        let (scores, gpu) = self.score(&batch);
+        let s0 = scores[0];
+        let ws0 = s0.total_weighted_speed.max(1e-3) as f64;
+        let pw0 = s0.total_power_kw.max(1.0) as f64;
+        // Scalarize: density wants weighted speed, power wants speed per kW, UPS wants
+        // fewer entities (removals are mildly rewarded).
+        let val = |s: &factorio_metal::GpuScore, add: bool| {
+            if s.collision_pairs > s0.collision_pairs || s.unpowered_count > s0.unpowered_count + 1 {
+                return f64::NEG_INFINITY;
+            }
+            let ws = s.total_weighted_speed as f64 / ws0;
+            let eff = (s.total_weighted_speed as f64 / s.total_power_kw.max(1.0) as f64) / (ws0 / pw0);
+            g.focus[0] * ws + g.focus[1] * eff + g.focus[2] * (ws + if add { -0.004 } else { 0.004 })
+        };
+        let v0 = val(&s0, false);
+        let mut ranked: Vec<(f64, usize)> = (1..scores.len()).map(|i| (val(&scores[i], meta[i].unwrap().0) - v0, i)).collect();
+        ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let mut used: Vec<(i32, i32)> = Vec::new();
+        let mut removed = Vec::new();
+        for &(dv, i) in ranked.iter().take(12) {
+            if dv <= 1e-4 {
+                break;
+            }
+            let (add, x, y, bi, mc) = meta[i].unwrap();
+            if add {
+                if used.iter().any(|&(ux, uy)| (ux - x).abs() < 3 && (uy - y).abs() < 3) {
+                    continue;
+                }
+                used.push((x, y));
+                g.beacons.push(super::genome::BeaconGene { x, y, modules: mc });
+            } else {
+                removed.push(bi);
+            }
+        }
+        // Removal indices refer to bridge order (= routed beacon order = surviving genes
+        // in placement order); map by position.
+        for bi in removed {
+            let (bx, by) = (base.beacons[bi].x as i32, base.beacons[bi].y as i32);
+            if let Some(k) = g.beacons.iter().position(|b| b.x == bx && b.y == by) {
+                g.beacons.remove(k);
+            }
+        }
+        (cands.len() as u64, gpu)
+    }
+}

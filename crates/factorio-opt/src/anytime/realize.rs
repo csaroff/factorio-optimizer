@@ -15,23 +15,47 @@ pub struct Ctx<'a> {
     pub recipes: &'a RecipeIndex,
 }
 
-/// Per-tile occupancy. `hard` blocks everything; `keep` blocks machines/beacons
-/// (routing room around machines) but not rails.
+/// Per-tile occupancy. `hard` = footprints, rails, stations, poles. `keep` = machine
+/// service strips: they block footprints and beacons, but two facing machines may
+/// share one strip (a shared requester alley).
 struct Grid {
     w: i32,
     h: i32,
     hard: Vec<bool>,
+    keep: Vec<bool>,
+    arm: Vec<bool>,
 }
 
 impl Grid {
     fn new(w: i32, h: i32) -> Self {
-        Self { w, h, hard: vec![false; (w * h) as usize] }
+        Self { w, h, hard: vec![false; (w * h) as usize], keep: vec![false; (w * h) as usize], arm: vec![false; (w * h) as usize] }
+    }
+    fn inside(&self, x: i32, y: i32, rw: i32, rh: i32) -> bool {
+        x >= 0 && y >= 0 && x + rw <= self.w && y + rh <= self.h
     }
     fn free_rect(&self, x: i32, y: i32, rw: i32, rh: i32) -> bool {
-        if x < 0 || y < 0 || x + rw > self.w || y + rh > self.h {
-            return false;
+        self.inside(x, y, rw, rh) && (y..y + rh).all(|ty| (x..x + rw).all(|tx| {
+            let i = (ty * self.w + tx) as usize;
+            !self.hard[i] && !self.keep[i] && !self.arm[i]
+        }))
+    }
+    /// Free of hard and arm tiles: chest rows of two facing strips may coincide.
+    fn chest_free(&self, x: i32, y: i32, rw: i32, rh: i32) -> bool {
+        self.inside(x, y, rw, rh) && (y..y + rh).all(|ty| (x..x + rw).all(|tx| {
+            let i = (ty * self.w + tx) as usize;
+            !self.hard[i] && !self.arm[i]
+        }))
+    }
+    fn mark_arm(&mut self, (x, y, rw, rh): (i32, i32, i32, i32)) {
+        for ty in y.max(0)..(y + rh).min(self.h) {
+            for tx in x.max(0)..(x + rw).min(self.w) {
+                self.arm[(ty * self.w + tx) as usize] = true;
+            }
         }
-        (y..y + rh).all(|ty| (x..x + rw).all(|tx| !self.hard[(ty * self.w + tx) as usize]))
+    }
+    /// Free of hard tiles (keep strips allowed); out-of-stamp tiles count as blocked.
+    fn soft_free(&self, x: i32, y: i32, rw: i32, rh: i32) -> bool {
+        self.inside(x, y, rw, rh) && (y..y + rh).all(|ty| (x..x + rw).all(|tx| !self.hard[(ty * self.w + tx) as usize]))
     }
     fn mark(&mut self, x: i32, y: i32, rw: i32, rh: i32) {
         for ty in y.max(0)..(y + rh).min(self.h) {
@@ -40,6 +64,41 @@ impl Grid {
             }
         }
     }
+    fn mark_keep(&mut self, x: i32, y: i32, rw: i32, rh: i32) {
+        for ty in y.max(0)..(y + rh).min(self.h) {
+            for tx in x.max(0)..(x + rw).min(self.w) {
+                self.keep[(ty * self.w + tx) as usize] = true;
+            }
+        }
+    }
+}
+
+/// Split a dock strip into (arm row next to the machine, chest row beyond it).
+pub fn strip_rows(x: i32, y: i32, size: i32, dock: u8) -> ((i32, i32, i32, i32), (i32, i32, i32, i32)) {
+    match dock {
+        0 => ((x, y - 1, size, 1), (x, y - 2, size, 1)),
+        4 => ((x + size, y, 1, size), (x + size + 1, y, 1, size)),
+        8 => ((x, y + size, size, 1), (x, y + size + 1, size, 1)),
+        _ => ((x - 1, y, 1, size), (x - 2, y, 1, size)),
+    }
+}
+
+/// The 2-deep service strip (inserter row + chest row) on side `dock` of a square machine.
+pub fn dock_strip(x: i32, y: i32, size: i32, dock: u8) -> (i32, i32, i32, i32) {
+    match dock {
+        0 => (x, y - 2, size, 2),
+        4 => (x + size, y, 2, size),
+        8 => (x, y + size, size, 2),
+        _ => (x - 2, y, 2, size),
+    }
+}
+
+/// Machines whose recipe moves fluids need free tiles around every port for pipes.
+pub fn is_wet(ctx: &Ctx<'_>, recipe: Option<&str>) -> bool {
+    let Some(r) = recipe else { return false };
+    let d = &ctx.catalog.recipes[r];
+    let fluid = |k: &Option<String>| k.as_deref() == Some("fluid");
+    d.ingredients.iter().any(|i| fluid(&i.kind)) || d.results.iter().any(|o| fluid(&o.kind))
 }
 
 pub fn machine_proto<'a>(ctx: &Ctx<'a>, recipe: Option<&str>) -> &'static str {
@@ -54,8 +113,10 @@ pub fn footprint(ctx: &Ctx<'_>, recipe: Option<&str>) -> i32 {
     ctx.protos.get(pid).size(0).0
 }
 
-/// Spiral search for the nearest free square of side `size` (+`pad` keep-out) to `(x, y)`.
-fn spiral(grid: &Grid, x: i32, y: i32, size: i32, pad: i32, max_r: i32) -> Option<(i32, i32)> {
+/// Spiral search for the nearest square of side `size` near `(x, y)` whose footprint is
+/// free, whose `pad` halo holds no hard tiles, and whose dock strip (if any) is clear of
+/// hard tiles. Beacons pass `dock = None, pad = 0`.
+fn spiral(grid: &Grid, x: i32, y: i32, size: i32, pad: i32, dock: Option<u8>, max_r: i32) -> Option<(i32, i32)> {
     for r in 0..=max_r {
         for dy in -r..=r {
             for dx in -r..=r {
@@ -63,9 +124,21 @@ fn spiral(grid: &Grid, x: i32, y: i32, size: i32, pad: i32, max_r: i32) -> Optio
                     continue;
                 }
                 let (cx, cy) = (x + dx, y + dy);
-                if grid.free_rect(cx - pad, cy - pad, size + 2 * pad, size + 2 * pad) && grid.free_rect(cx, cy, size, size) {
-                    return Some((cx, cy));
+                if !grid.free_rect(cx, cy, size, size) {
+                    continue;
                 }
+                if pad > 0 && !grid.soft_free(cx - pad, cy - pad, size + 2 * pad, size + 2 * pad) {
+                    continue;
+                }
+                if let Some(d) = dock {
+                    // Arm row must be untouched; the chest row may coincide with a facing
+                    // machine's chest row (3-row shared alley), never with its arm row.
+                    let (a, c) = strip_rows(cx, cy, size, d);
+                    if !grid.free_rect(a.0, a.1, a.2, a.3) || !grid.chest_free(c.0, c.1, c.2, c.3) {
+                        continue;
+                    }
+                }
+                return Some((cx, cy));
             }
         }
     }
@@ -221,23 +294,37 @@ pub fn realize_base(g: &mut FactoryGenome, ctx: &Ctx<'_>) -> Option<Layout> {
     // external pole ring, so one substation must sit within 18 tiles of the edge.
     let sub = p.id("substation").unwrap();
     for (cx, cy) in [(3, 3), (g.width - 5, 3), (3, g.height - 5), (g.width - 5, g.height - 5)] {
-        if let Some((x, y)) = spiral(&grid, cx, cy, 2, 0, 8) {
+        if let Some((x, y)) = spiral(&grid, cx, cy, 2, 0, None, 8) {
             layout.insert(p, EntitySpec::new(sub, x, y, 0)).unwrap();
             grid.mark(x, y, 2, 2);
         }
     }
+    // Flush packing would leave no 2x2 gaps for substations. Reserve power sites on a
+    // pitch just under the substation's 18-tile coverage; the router picks among them.
+    let mut py = 9;
+    while py < g.height - 2 {
+        let mut px = 9;
+        while px < g.width - 2 {
+            if grid.free_rect(px, py, 2, 2) {
+                grid.mark_keep(px, py, 2, 2);
+            }
+            px += 16;
+        }
+        py += 16;
+    }
     let prod2 = p.module_id("productivity-module-2").unwrap();
-    let pad = g.spacing;
-    // Machines: hard footprint, plus a keep-out pad checked against existing hard tiles.
-    // We mark the machine footprint and a 2-tile dock ring as hard so later machines
-    // keep `spacing` and beacons never eat the inserter+chest docks.
-    let mut placed = Vec::with_capacity(g.machines.len());
+    // Machines: only the dock side carries a 2-tile service strip, so dry machines can
+    // sit flush (spacing 0) on their other three sides, and facing strips may overlap
+    // into a shared alley. Wet machines keep a ring for pipe ports.
+    let mut wet_rings = Vec::new();
     for m in g.machines.iter_mut() {
         let rname = m.recipe.as_deref();
         let pname = machine_proto(ctx, rname);
         let pid = p.id(pname).unwrap();
         let size = p.get(pid).size(0).0;
-        let (x, y) = spiral(&grid, m.x, m.y, size, pad, 60)?;
+        let wet = is_wet(ctx, rname);
+        let pad = if wet { g.spacing.max(2) + 1 } else { g.spacing };
+        let (x, y) = spiral(&grid, m.x, m.y, size, pad, Some(m.dock), 60)?;
         m.x = x;
         m.y = y;
         let slots = ctx.catalog.entity(pname).and_then(|e| e.module_slots).unwrap_or(0) as usize;
@@ -251,17 +338,27 @@ pub fn realize_base(g: &mut FactoryGenome, ctx: &Ctx<'_>) -> Option<Layout> {
             spec = spec.with_recipe(ctx.recipes.id(r)?);
         }
         layout.insert(p, spec).ok()?;
-        placed.push((x, y, size));
         grid.mark(x, y, size, size);
+        let (a, c) = strip_rows(x, y, size, m.dock);
+        grid.mark_arm(a);
+        grid.mark_keep(c.0, c.1, c.2, c.3);
+        if wet {
+            // Pipe ring blocks later machine footprints immediately and beacons later.
+            grid.mark_keep(x - 2, y - 2, size + 4, size + 4);
+            wet_rings.push((x, y, size));
+        }
     }
-    // Dock rings become hard only after all machines are in (pad already kept them apart).
-    let clear = g.beacon_clear.max(2);
-    for &(x, y, s) in &placed {
-        grid.mark(x - clear, y - clear, s + 2 * clear, s + 2 * clear);
+    if g.allow_di {
+        wire_direct_insertion(ctx, &mut layout, &mut grid);
+    }
+    // Pipe rings around wet machines block beacons only after all machines are in.
+    for &(x, y, s) in &wet_rings {
+        let c = g.beacon_clear.max(1);
+        grid.mark_keep(x - c, y - c, s + 2 * c, s + 2 * c);
     }
     let beacon = p.id("beacon").unwrap();
     for b in g.beacons.iter_mut() {
-        let Some((x, y)) = spiral(&grid, b.x, b.y, 3, 0, 6) else { continue };
+        let Some((x, y)) = spiral(&grid, b.x, b.y, 3, 0, None, 6) else { continue };
         b.x = x;
         b.y = y;
         let mods: Vec<u8> = module_name(b.modules).map(|n| vec![p.module_id(n).unwrap(); 2]).unwrap_or_default();
@@ -269,6 +366,71 @@ pub fn realize_base(g: &mut FactoryGenome, ctx: &Ctx<'_>) -> Option<Layout> {
         grid.mark(x, y, 3, 3);
     }
     Some(layout)
+}
+
+/// Emergent direct insertion: wherever a dry producer and a dry consumer of one of its
+/// products face each other across exactly one free tile, put a bulk inserter on that
+/// tile (up to two per pair). The router then only bot-feeds what DI cannot cover.
+fn wire_direct_insertion(ctx: &Ctx<'_>, layout: &mut Layout, grid: &mut Grid) {
+    use factorio_layout::Role;
+    let p = ctx.protos;
+    let bulk = p.id("bulk-inserter").unwrap();
+    let ms: Vec<_> = layout
+        .ids()
+        .filter(|&id| p.get(layout.proto(id)).role == Role::Machine)
+        .map(|id| {
+            let r = layout.recipe(id).and_then(|r| ctx.recipes.name(r)).map(str::to_owned);
+            (id, layout.rect(p, id), r)
+        })
+        .collect();
+    let outs = |r: &Option<String>| -> Vec<String> {
+        r.as_ref().map(|r| ctx.catalog.recipes[r].results.iter().map(|o| o.name.clone()).collect()).unwrap_or_default()
+    };
+    let ins = |r: &Option<String>| -> Vec<String> {
+        match r {
+            Some(r) => ctx.catalog.recipes[r].ingredients.iter().map(|i| i.name.clone()).collect(),
+            None => crate::synth::PRODUCED_SCIENCE_PACKS.iter().map(|s| s.to_string()).collect(),
+        }
+    };
+    for (pi, &(_, pr, ref prec)) in ms.iter().enumerate() {
+        if prec.is_none() || is_wet(ctx, prec.as_deref()) {
+            continue;
+        }
+        let po = outs(prec);
+        for (ci, &(_, cr, ref crec)) in ms.iter().enumerate() {
+            if pi == ci || is_wet(ctx, crec.as_deref()) || !ins(crec).iter().any(|i| po.contains(i)) {
+                continue;
+            }
+            // Gap tiles: exactly one tile between the two footprints along one axis.
+            let mut tiles = Vec::new();
+            if cr.x0 == pr.x1 + 1 || pr.x0 == cr.x1 + 1 {
+                let (x, dir) = if cr.x0 == pr.x1 + 1 { (pr.x1, 12) } else { (cr.x1, 4) };
+                for y in pr.y0.max(cr.y0)..pr.y1.min(cr.y1) {
+                    tiles.push((x, y, dir));
+                }
+            } else if cr.y0 == pr.y1 + 1 || pr.y0 == cr.y1 + 1 {
+                let (y, dir) = if cr.y0 == pr.y1 + 1 { (pr.y1, 0) } else { (cr.y1, 8) };
+                for x in pr.x0.max(cr.x0)..pr.x1.min(cr.x1) {
+                    tiles.push((x, y, dir));
+                }
+            }
+            let mut n = 0;
+            for (x, y, dir) in tiles {
+                if n >= 2 || !grid.free_rect(x, y, 1, 1) {
+                    continue;
+                }
+                // Inserter `dir` points at its pickup; verify pickup = producer, drop = consumer.
+                let (pick, drop) = crate::router::inserter_pickup_drop("bulk-inserter", x, y, dir);
+                if !pr.contains_tile(pick.0, pick.1) || !cr.contains_tile(drop.0, drop.1) {
+                    continue;
+                }
+                if layout.insert(p, EntitySpec::new(bulk, x, y, dir)).is_ok() {
+                    grid.mark(x, y, 1, 1);
+                    n += 1;
+                }
+            }
+        }
+    }
 }
 
 /// Full pipeline: realize, route with the shared production router, verify with the
