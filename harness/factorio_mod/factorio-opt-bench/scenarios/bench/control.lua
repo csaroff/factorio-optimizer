@@ -1179,14 +1179,14 @@ local function setup_train_supply(surface, force, grid_w, grid_h, stamped, setup
   local stocked_total = 0
   local row_station_names = {}
 
-  for idx, ry in ipairs(row_ys) do
-    local row_idx = idx - 1
+  -- Pre-group stops per row so we know the widest depot layout across all rows
+  -- before laying out concentric off-stamp return loops.
+  local row_group_map = {}
+  local row_group_keys = {}
+  local max_n_groups = 1
+  for _, ry in ipairs(row_ys) do
     local stops_on_row = rows_map[ry]
     table.sort(stops_on_row, function(a, b) return a.rec.entity.position.x < b.rec.entity.position.x end)
-
-    -- Group stops on this mainline row by stamp-local station coordinates so
-    -- multiple distinct-manifest stations sharing one mainline track each get
-    -- their own station name, depot bay, and dedicated 1-2 train fleet.
     local group_map = {}
     local group_keys = {}
     for _, entry in ipairs(stops_on_row) do
@@ -1199,14 +1199,29 @@ local function setup_train_supply(surface, force, grid_w, grid_h, stamped, setup
       group_map[gkey][#group_map[gkey] + 1] = entry
     end
     table.sort(group_keys)
+    row_group_map[ry] = group_map
+    row_group_keys[ry] = group_keys
+    if #group_keys > max_n_groups then
+      max_n_groups = #group_keys
+    end
+  end
+
+  for idx, ry in ipairs(row_ys) do
+    local row_idx = idx - 1
+    -- Nest clockwise bottom-return loops concentrically: higher rows (smaller y)
+    -- wrap outside lower rows so horizontal approaches/exits never intersect
+    -- another row's vertical return legs.
+    local nest = #row_ys - idx
+    local group_map = row_group_map[ry]
+    local group_keys = row_group_keys[ry]
 
     local n_groups = #group_keys
     local depot_spacing = 32
     local first_depot_x = -35
     local stage_x = -11
-    local x_left = -89 - (n_groups - 1) * depot_spacing - row_idx * 10
-    local x_right = (math.floor(grid_w / 2) * 2 + 1) + 16 + row_idx * 10
-    local y_bot = (math.floor(grid_h / 2) * 2 + 1) + 32 + row_idx * 10
+    local x_left = -89 - (max_n_groups - 1) * depot_spacing - nest * 10
+    local x_right = (math.floor(grid_w / 2) * 2 + 1) + 16 + nest * 10
+    local y_bot = (math.floor(grid_h / 2) * 2 + 1) + 32 + nest * 10
 
     -- West & east off-stamp straight approaches connected to stamped [1..grid_w-1].
     for x = x_left, -1, 2 do
