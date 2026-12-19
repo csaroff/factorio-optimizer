@@ -65,29 +65,58 @@ impl Board<'_> {
     }
 
     fn station(&mut self) {
-        // Place a real Factorio 2.1 eastbound mainline + pull-off station siding
-        // (6 tiles south of mainline) so trains heading to downstream tiled copies
-        // bypass occupied stations at full speed without mainline blocking.
-        // Fall back to a direct signaled through-rail only if no 68x10 siding fits.
-        let mut siding_sites = Vec::new();
-        for y in (4..=self.h - 10).step_by(2) {
-            if !Rect::new(0, y, self.w, 2).tiles().all(|(tx, ty)| self.free(Pos(tx, ty))) {
+        // v2 contract: one item per train. Build six dedicated pull-off sidings
+        // (6 tiles south of their mainline) so trains for downstream tiled copies
+        // bypass every occupied station at full speed. Two 68x10 sidings share each
+        // edge-to-edge mainline, packed onto as few mainlines as fit.
+        const STATIONS: [(&str, u32, usize); 6] = [
+            ("copper-plate", 100, 2),
+            ("iron-plate", 100, 2),
+            ("stone", 100, 1),
+            ("coal", 100, 1),
+            ("steel-plate", 100, 1),
+            ("space-science-pack", 100, 1),
+        ];
+        let fits = |b: &Self, sx: i32, y: i32| {
+            Rect::new(sx - 1, y, 68, 10)
+                .tiles()
+                .all(|(tx, ty)| tx >= 0 && tx < b.w && ty >= 0 && ty < b.h && b.free(Pos(tx, ty)))
+        };
+        let mut sites: Vec<(i32, i32)> = Vec::new();
+        let mut y = 4;
+        while y <= self.h - 10 && sites.len() < STATIONS.len() {
+            let row_free = Rect::new(0, y, self.w, 2).tiles().all(|(tx, ty)| self.free(Pos(tx, ty)));
+            let row_sites: Vec<i32> = if row_free {
+                let mut xs = Vec::new();
+                let mut sx = 2;
+                while sx <= self.w - 66 {
+                    if fits(self, sx, y) {
+                        xs.push(sx);
+                        sx += 70;
+                    } else {
+                        sx += 2;
+                    }
+                }
+                xs
+            } else {
+                Vec::new()
+            };
+            if row_sites.is_empty() {
+                y += 2;
                 continue;
             }
-            for x in (2..=self.w - 66).step_by(2) {
-                siding_sites.push(Pos(x, y));
-            }
-        }
-        siding_sites.sort_by_key(|s| s.sq(Pos(self.w / 2 - 33, self.h / 2)));
-        if let Some(Pos(sx_split, y_main)) = siding_sites.into_iter().find(|s| {
-            Rect::new(s.0 - 1, s.1, 68, 10)
-                .tiles()
-                .all(|(tx, ty)| tx >= 0 && tx < self.w && ty >= 0 && ty < self.h && self.free(Pos(tx, ty)))
-        }) {
-            let y_side = y_main + 6;
             for rx in (0..self.w).step_by(2) {
-                self.add("straight-rail", Pos(rx, y_main), 4, 0);
+                self.add("straight-rail", Pos(rx, y), 4, 0);
             }
+            for sx in row_sites {
+                if sites.len() < STATIONS.len() {
+                    sites.push((sx, y));
+                }
+            }
+            y += 10;
+        }
+        for (&(sx_split, y_main), &(item, weight, arms)) in sites.iter().zip(STATIONS.iter()) {
+            let y_side = y_main + 6;
             self.add("curved-rail-a", Pos(sx_split + 1, y_main), 6, 0);
             self.add("half-diagonal-rail", Pos(sx_split + 8, y_main + 2), 6, 0);
             self.add("half-diagonal-rail", Pos(sx_split + 12, y_main + 4), 6, 0);
@@ -102,7 +131,7 @@ impl Board<'_> {
 
             let x = sx_split + 20;
             let stop = self.add("train-stop", Pos(x + 22, y_side + 2), 4, 0);
-            self.layout.logistics_mut(stop).station = Some("Nauvis imports".into());
+            self.layout.logistics_mut(stop).station = Some(format!("Nauvis {item}"));
 
             self.add("rail-chain-signal", Pos(sx_split - 1, y_main + 2), 12, 0);
             self.add("rail-signal", Pos(sx_split + 20, y_main + 2), 12, 0);
@@ -111,76 +140,16 @@ impl Board<'_> {
             self.add("rail-signal", Pos(x + 1, y_side + 2), 12, 0);
             self.add("rail-chain-signal", Pos(x + 24, y_side + 2), 12, 0);
 
-            for (dx, items, arms) in [
-                (10, &["iron-plate", "copper-plate", "steel-plate"][..], &["iron-plate", "iron-plate", "copper-plate", "copper-plate", "steel-plate"][..]),
-                (3, &["coal", "stone", "space-science-pack"][..], &["coal", "stone", "space-science-pack"][..]),
-            ] {
+            for dx in [10, 3] {
                 let spec = EntitySpec::new(self.protos.id("cargo-wagon").unwrap(), x + dx, y_side, 4);
                 let wagon = self.layout.insert(self.protos, spec).unwrap();
-                for &item in items {
-                    let weight = match item {
-                        "copper-plate" => 100,
-                        "iron-plate" => 70,
-                        "steel-plate" => 20,
-                        _ => 100,
-                    };
-                    self.layout.logistics_mut(wagon).cargo.push((item.to_owned(), weight));
-                }
-                for (i, &item) in arms.iter().enumerate() {
+                self.layout.logistics_mut(wagon).cargo.push((item.to_owned(), weight));
+                for i in 0..arms {
                     let px = x + dx + i as i32;
                     let arm = self.add(BULK, Pos(px, y_side - 1), 8, 0);
                     self.layout.logistics_mut(arm).filters.push(item.to_owned());
                     self.add(PROV_CHEST, Pos(px, y_side - 2), 0, 0);
                 }
-            }
-            return;
-        }
-
-        // Compact fallback: direct signaled edge-to-edge through-rail.
-        let mut sites = Vec::new();
-        for y in (4..self.h - 4).step_by(2) {
-            if !Rect::new(0, y, self.w, 2).tiles().all(|(tx, ty)| self.free(Pos(tx, ty))) {
-                continue;
-            }
-            for x in (0..=self.w - 26).step_by(2) {
-                sites.push(Pos(x, y));
-            }
-        }
-        sites.sort_by_key(|s| s.sq(Pos(self.w / 2 - 12, self.h / 2)));
-        let Some(Pos(x, y)) = sites.into_iter().find(|s| {
-            Rect::new(s.0, s.1 - 2, 24, 6).tiles().all(|(tx, ty)| self.free(Pos(tx, ty)))
-                && self.free(Pos(s.0 + 1, s.1 + 2))
-                && self.free(Pos(s.0 + 24, s.1 + 2))
-        }) else {
-            return;
-        };
-        for rx in (0..self.w).step_by(2) {
-            self.add("straight-rail", Pos(rx, y), 4, 0);
-        }
-        let stop = self.add("train-stop", Pos(x + 22, y + 2), 4, 0);
-        self.layout.logistics_mut(stop).station = Some("Nauvis imports".into());
-        self.add("rail-signal", Pos(x + 1, y + 2), 12, 0);
-        self.add("rail-signal", Pos(x + 24, y + 2), 12, 0);
-        for (dx, items, arms) in [
-            (10, &["iron-plate", "copper-plate", "steel-plate"][..], &["iron-plate", "iron-plate", "copper-plate", "copper-plate", "steel-plate"][..]),
-            (3, &["coal", "stone", "space-science-pack"][..], &["coal", "stone", "space-science-pack"][..]),
-        ] {
-            let spec = EntitySpec::new(self.protos.id("cargo-wagon").unwrap(), x + dx, y, 4);
-            let wagon = self.layout.insert(self.protos, spec).unwrap();
-            for &item in items {
-                let weight = match item {
-                    "copper-plate" => 100,
-                    "iron-plate" => 70,
-                    "steel-plate" => 20,
-                    _ => 100,
-                };
-                self.layout.logistics_mut(wagon).cargo.push((item.to_owned(), weight));
-            }
-            for (i, &item) in arms.iter().enumerate() {
-                let px = x + dx + i as i32;
-                let arm = self.add(BULK, Pos(px, y - 1), 8, 0);
-                self.layout.logistics_mut(arm).filters.push(item.to_owned());
-                self.add(PROV_CHEST, Pos(px, y - 2), 0, 0);
             }
         }
     }

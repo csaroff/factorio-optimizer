@@ -63,7 +63,8 @@ pub fn seed(catalog: &factorio_data::Catalog, protos: &ProtoTable, recipes: &Rec
         ("utility-science-pack", 4),
     ];
 
-    let mut layout = Layout::new(144, 144);
+    // Extra rows at the bottom hold the six single-item pull-off stations.
+    let mut layout = Layout::new(144, 182);
     // One reachable grid connection per corner, including the far copy in a 2x2.
     for x in [7, layout.width-9] {
         for y in [3, layout.height-5] {

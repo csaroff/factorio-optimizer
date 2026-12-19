@@ -1,10 +1,15 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "factorio_version": "2.1.25",
   "factorio_binary": "/Users/csaroff/Library/Application Support/Steam/steamapps/common/Factorio/factorio.app/Contents/MacOS/factorio",
   "mods_policy": {
     "base_only": true,
-    "disabled_official_mods": ["space-age", "quality", "elevated-rails", "recycler"],
+    "disabled_official_mods": [
+      "space-age",
+      "quality",
+      "elevated-rails",
+      "recycler"
+    ],
     "custom_benchmark_mod": "factorio-opt-bench"
   },
   "inputs": {
@@ -20,6 +25,14 @@
       "crude-oil",
       "water"
     ]
+  },
+  "train_rules": {
+    "consist": "1-2",
+    "items_per_wagon": 1,
+    "items_per_station": 1,
+    "all_train_inputs_required": true,
+    "topology": "any signaled eastbound rail network reaching an edge-to-edge through-mainline: inline serial stops, +/-6 pull-off sidings, stacked ladder sidings, or separate tracks",
+    "direct_through_mainline_duty_cycle": "1 / (2 * k) for k direct stops sharing a mainline"
   },
   "outputs": {
     "produced_science_packs": [
@@ -124,7 +137,10 @@
     "construction_zone_overlap_allowed": true,
     "internal_substation_coverage_required": true,
     "external_power_cannot_supply_stamp_machines": true,
-    "validation_tiling": [2, 2],
+    "validation_tiling": [
+      2,
+      2
+    ],
     "area_definition": "full_stamp_rectangle_width_times_height"
   },
   "objectives": [

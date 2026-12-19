@@ -870,7 +870,11 @@ MOCK_EXTRA_OUTPUT = info
 # ---------------------------------------------------------------------------
 
 
-def _make_train_1_2_bp(through_rail: bool = True) -> dict[str, Any]:
+def _make_train_1_2_bp(
+    through_rail: bool = True,
+    wagon1_items: tuple[str, ...] = ("iron-plate",),
+    wagon2_items: tuple[str, ...] = ("iron-plate",),
+) -> dict[str, Any]:
     entities: list[dict[str, Any]] = [
         {"entity_number": 1, "name": "substation", "position": {"x": 12, "y": 10}},
     ]
@@ -897,8 +901,6 @@ def _make_train_1_2_bp(through_rail: bool = True) -> dict[str, Any]:
         }
     )
     eid += 1
-    wagon1_items = ["iron-plate", "copper-plate", "steel-plate"]
-    wagon2_items = ["coal", "stone", "space-science-pack"]
     for wx, witems in [(13, wagon1_items), (6, wagon2_items)]:
         entities.append(
             {
@@ -983,14 +985,46 @@ MOCK_EXTRA_OUTPUT = {
     assert res["ok"] is True, res["setup"]["errors"]
     info = out["extra"]
     assert info["ext_depots"] == 1
-    assert info["curved"] == 16  # 4 corners x 4 curved pieces in Factorio 2.1
-    assert info["valid_locos"] == 3  # 1 at stop + 1 pre-staged + 1 at depot
-    assert info["valid_wagons"] == 6  # 3 automatic 1-2 trains x 2 wagons
+    # 4 loop corners x 4 curved pieces + the depot siding's 4 curved-rail-a.
+    assert info["curved"] == 20
+    assert info["valid_locos"] == 2  # 1 at stop + 1 reserve on the depot siding
+    assert info["valid_wagons"] == 4  # 2 automatic 1-2 trains x 2 wagons
     assert info["lua_refill_wagons"] == 0  # real trains replace Lua wagon refilling
+    # v2: a dedicated iron train fills all 40 slots of both wagons with iron only.
     assert info["w1_iron"] >= 100
     assert info["w1_coal"] == 0
-    assert info["w2_coal"] >= 100
-    assert info["w2_iron"] == 0
+    assert info["w2_iron"] >= 100
+    assert info["w2_coal"] == 0
+
+
+def _run_mixed(bp: dict[str, Any]) -> dict[str, Any]:
+    out = run_control_lua(
+        {
+            "mode": "measure",
+            "blueprint": bp,
+            "config": {"grid": [1, 1], "stamp_width": 26, "stamp_height": 14,
+                       "warmup_ticks": 10, "measure_ticks": 10},
+            "result_filename": "res.json",
+        },
+        ticks=25,
+    )
+    return out["result"]
+
+
+def test_mixed_item_wagon_fails_closed():
+    # A v1-style wagon carrying iron and copper is no longer a legal import.
+    res = _run_mixed(_make_train_1_2_bp(wagon1_items=("iron-plate", "copper-plate")))
+    assert res["ok"] is False
+    assert any("mixed_cargo_wagon" in e for e in res["setup"]["errors"])
+    assert res["setup"]["external_train"]["automatic_trains_spawned"] == 0
+
+
+def test_mixed_item_station_fails_closed():
+    # Each wagon is pure, but the stop would serve two items (w1 iron, w2 copper).
+    res = _run_mixed(_make_train_1_2_bp(wagon1_items=("iron-plate",), wagon2_items=("copper-plate",)))
+    assert res["ok"] is False
+    assert any("mixed_cargo_station" in e for e in res["setup"]["errors"])
+    assert res["setup"]["external_train"]["automatic_trains_spawned"] == 0
 
 
 def test_dead_end_eastbound_train_stop_fails_closed():
@@ -1660,3 +1694,131 @@ def test_external_power_leak_fails_closed():
     assert res["setup"]["powered_entity_count"] == 0
     assert res["setup"]["unpowered_entity_count"] == 1
 
+
+
+def _six_stop_serial_bp(ry: int, stamp_w: int) -> list[dict[str, Any]]:
+    """`===[Copper]==[Iron]==[Stone]==[Coal]==[Steel]==[Space]==` on one mainline."""
+    items = ["copper-plate", "iron-plate", "stone", "coal", "steel-plate", "space-science-pack"]
+    ents: list[dict[str, Any]] = [{"entity_number": 1, "name": "substation", "position": {"x": 20, "y": 10}}]
+    for rx in range(1, stamp_w, 2):
+        ents.append({"entity_number": len(ents) + 1, "name": "straight-rail",
+                     "position": {"x": rx, "y": ry}, "direction": 4})
+    for i, item in enumerate(items):
+        sx = 23 + 24 * i
+        ents.append({"entity_number": len(ents) + 1, "name": "train-stop",
+                     "position": {"x": sx, "y": ry + 2}, "direction": 4})
+        for dx in (10, 17):
+            ents.append({"entity_number": len(ents) + 1, "name": "cargo-wagon",
+                         "position": {"x": sx - dx, "y": ry}, "direction": 4,
+                         "items": [{"id": {"name": item, "quality": "normal"},
+                                    "items": {"in_inventory": [{"inventory": 1, "stack": 0, "count": 100}]}}]})
+    return ents
+
+
+_YARD_PROBE = """
+local rails, depots, bays = {}, {}, {}
+for _, e in ipairs(MOCK_ALL_ENTITIES()) do
+  if e.valid then
+    local x, y = e.position.x, e.position.y
+    if e.name == "straight-rail" then
+      rails[#rails + 1] = { x = x, y = y, d = e.direction }
+    elseif e.name == "train-stop" and x < 0 then
+      depots[#depots + 1] = { x = x, y = y }
+    end
+    if x < -30 and e.name ~= "big-electric-pole" and e.name ~= "electric-energy-interface" or
+       (x < -30 and e.name == "electric-energy-interface" and y > 0) then
+      bays[#bays + 1] = { n = e.name, x = x, y = y }
+    end
+  end
+end
+MOCK_EXTRA_OUTPUT = { rails = rails, depots = depots, bays = bays }
+"""
+
+
+def _crossings(rails: list[dict[str, Any]]) -> list[tuple[float, float]]:
+    horiz = {(r["x"], r["y"]) for r in rails if r["d"] in (4, 12) and r["x"] < 0}
+    vert = {(r["x"], r["y"]) for r in rails if r["d"] in (0, 8)}
+    return sorted(horiz & vert)
+
+
+def test_six_stop_serial_mainline_gets_parallel_off_mainline_depot_bays():
+    # A single-mainline stamp with six inline single-item stations: if every
+    # depot sat inline on the west approach, one full train waiting for its
+    # stop would hold the whole row. Each station group instead gets its own
+    # ry + 6 pull-off siding, staggered 72 tiles apart.
+    stamp_w, stamp_h, ry = 168, 40, 21
+    out = run_control_lua(
+        {
+            "mode": "measure",
+            "blueprint": {"blueprint": {"entities": _six_stop_serial_bp(ry, stamp_w)}},
+            "config": {"grid": [2, 2], "stamp_width": stamp_w, "stamp_height": stamp_h,
+                       "warmup_ticks": 5, "measure_ticks": 5},
+            "result_filename": "res.json",
+        },
+        ticks=15,
+        extra_lua_after=_YARD_PROBE,
+    )
+    res = out["result"]
+    assert res["ok"] is True, res["setup"]["errors"]
+    assert res["setup"]["external_train"]["through_rail_rows"] == 2
+    extra = out["extra"]
+    # 2 rows x 6 groups, every depot stop on its row's siding (ry + 6, stop at +2).
+    depots = extra["depots"]
+    assert len(depots) == 12
+    for row in (ry, ry + stamp_h):
+        xs = sorted(d["x"] for d in depots if d["y"] == row + 8)
+        assert len(xs) == 6
+        assert all(b - a == 72 for a, b in zip(xs, xs[1:]))
+    # Each bay keeps to its 10-tile vertical envelope [ry - 1, ry + 9).
+    for b in extra["bays"]:
+        if b["y"] < ry + stamp_h - 10 and b["n"] not in ("straight-rail", "curved-rail-a",
+                                                           "half-diagonal-rail", "rail-signal"):
+            assert ry - 1 <= b["y"] < ry + 9, b
+    assert _crossings(extra["rails"]) == []
+    # Per row: 6 groups x (2 tiled stamp stops + 1 reserve parked on the siding).
+    assert res["setup"]["external_train"]["automatic_trains_spawned"] == 2 * 6 * 3
+
+
+def test_stacked_ladder_siding_resolves_to_its_mainline():
+    # A station two rungs down (ry + 12) reaches the unbroken mainline only
+    # through a ry + 6 siding; both must group under the same mainline row.
+    stamp_w, stamp_h, ry = 100, 60, 11
+
+    def siding(split: int, y_main: int) -> list[tuple[str, int, int, int]]:
+        y_side = y_main + 6
+        out = [("curved-rail-a", split + 1, y_main, 6), ("half-diagonal-rail", split + 8, y_main + 2, 6),
+               ("half-diagonal-rail", split + 12, y_main + 4, 6), ("curved-rail-a", split + 15, y_side, 14)]
+        out += [("straight-rail", x, y_side, 4) for x in range(split + 20, split + 45, 2)]
+        out += [("curved-rail-a", split + 45, y_side, 4), ("half-diagonal-rail", split + 52, y_main + 4, 4),
+                ("half-diagonal-rail", split + 56, y_main + 2, 4), ("curved-rail-a", split + 59, y_main, 12)]
+        return out
+
+    parts = [("straight-rail", x, ry, 4) for x in range(1, stamp_w, 2)]
+    parts += siding(10, ry) + siding(20, ry + 6)
+    ents: list[dict[str, Any]] = [{"entity_number": 1, "name": "substation", "position": {"x": 50, "y": 40}}]
+    for n, x, y, d in parts:
+        ents.append({"entity_number": len(ents) + 1, "name": n, "position": {"x": x, "y": y}, "direction": d})
+    for sx, y_side, item in ((52, ry + 6, "iron-plate"), (62, ry + 12, "copper-plate")):
+        ents.append({"entity_number": len(ents) + 1, "name": "train-stop",
+                     "position": {"x": sx, "y": y_side + 2}, "direction": 4})
+        for dx in (10, 17):
+            ents.append({"entity_number": len(ents) + 1, "name": "cargo-wagon",
+                         "position": {"x": sx - dx, "y": y_side}, "direction": 4,
+                         "items": [{"id": {"name": item, "quality": "normal"},
+                                    "items": {"in_inventory": [{"inventory": 1, "stack": 0, "count": 100}]}}]})
+    out = run_control_lua(
+        {
+            "mode": "measure",
+            "blueprint": {"blueprint": {"entities": ents}},
+            "config": {"grid": [2, 2], "stamp_width": stamp_w, "stamp_height": stamp_h,
+                       "warmup_ticks": 5, "measure_ticks": 5},
+            "result_filename": "res.json",
+        },
+        ticks=15,
+        extra_lua_after=_YARD_PROBE,
+    )
+    res = out["result"]
+    assert res["ok"] is True, res["setup"]["errors"]
+    # Two stamps stacked vertically -> 2 mainlines, never the siding rows.
+    assert res["setup"]["external_train"]["through_rail_rows"] == 2
+    assert _crossings(out["extra"]["rails"]) == []

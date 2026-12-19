@@ -53,6 +53,10 @@ pub(super) fn check_imports(layout: &Layout, protos: &ProtoTable, recipes: &Reci
                 if layout.dir(id) != 4 || wagons.insert(pos,id).is_some() || settings.cargo.is_empty() {
                     return Err("invalid_wagon".into());
                 }
+                // v2 contract: every wagon is dedicated to exactly one item.
+                if settings.cargo.len() != 1 {
+                    return Err(format!("mixed_cargo_wagon:{id}"));
+                }
                 let mut items = HashSet::new();
                 for (item, count) in &settings.cargo {
                     if !EXTERNAL_SOLID_INPUTS.contains(&item.as_str())
@@ -90,18 +94,31 @@ pub(super) fn check_imports(layout: &Layout, protos: &ProtoTable, recipes: &Reci
         // the east edge across every 2x2 tiled copy: either directly on `ry`, or
         // via a curved pull-off siding branching off an unbroken edge-to-edge
         // mainline at `ry - 6` (or `ry + 6`).
-        let direct_through = has_full_through_row(ry);
-        let siding_through = !direct_through
-            && [ry - 6, ry + 6].into_iter().any(|main_y| {
-                has_full_through_row(main_y)
-                    && curved_rails.iter().any(|&(n, cx, cy, _)| {
-                        n == "curved-rail-a" && cy == main_y && cx < x - 20
-                    })
-                    && curved_rails.iter().any(|&(n, cx, cy, _)| {
-                        n == "curved-rail-a" && cy == main_y && cx > x
-                    })
-            });
-        if !direct_through && !siding_through {
+        // Walk the rail graph level by level: a siding row reaches the next row
+        // 6 tiles away only through a split curve west of the consist and a
+        // merge curve east of the stop, so stacked ladders (`ry ± 6k`) resolve to
+        // their feeding mainline while dead-end stubs never do.
+        let bracketed = |row_y: i32| {
+            curved_rails.iter().any(|&(n, cx, cy, _)| n == "curved-rail-a" && cy == row_y && cx < x - 20)
+                && curved_rails.iter().any(|&(n, cx, cy, _)| n == "curved-rail-a" && cy == row_y && cx > x)
+        };
+        let mut reached = has_full_through_row(ry);
+        let mut seen = HashSet::from([ry]);
+        let mut frontier = vec![ry];
+        while !reached {
+            let Some(row) = frontier.pop() else { break };
+            for next in [row - 6, row + 6] {
+                if seen.len() > 16 || !seen.insert(next) || !bracketed(next) {
+                    continue;
+                }
+                if has_full_through_row(next) {
+                    reached = true;
+                    break;
+                }
+                frontier.push(next);
+            }
+        }
+        if !reached {
             return Err("incomplete_through_rail".into());
         }
         // Right-hand side of an eastbound track is south (y = ry + 2 = stop y)
@@ -123,9 +140,15 @@ pub(super) fn check_imports(layout: &Layout, protos: &ProtoTable, recipes: &Reci
         {
             return Err("reverse_rail_signal_on_eastbound_track".into());
         }
+        let mut station_item: Option<&str> = None;
         for dx in [12, 19] {
-            if wagons.remove(&(x - dx, ry)).is_none() {
+            let Some(wid) = wagons.remove(&(x - dx, ry)) else {
                 return Err("missing_station_wagon".into());
+            };
+            let item = layout.logistics(wid).cargo[0].0.as_str();
+            match station_item {
+                Some(prev) if prev != item => return Err("mixed_cargo_station".into()),
+                _ => station_item = Some(item),
             }
         }
     }
@@ -295,6 +318,7 @@ pub(super) fn check_train_throughput(
         } else {
             1.0
         };
+        // v2 wagons carry one item, so all 40 slots and all 10 depot loaders serve it.
         let alloc = allocate_wagon_slots(&layout.logistics(wid).cargo);
         let n_items = alloc.len().max(1);
         for (idx, (item, slots)) in alloc.iter().enumerate() {
@@ -306,7 +330,8 @@ pub(super) fn check_train_throughput(
             // `control.lua` assigns 10 depot bulk loaders round-robin across `alloc`.
             let depot_loaders = (10 / n_items) + usize::from(idx < (10 % n_items));
             let depot_ips = (depot_loaders.max(1) as f64) * BULK_IPS;
-            // Two horizontal 2x2 copies share one off-stamp depot per rail row.
+            // Each station gets its own off-stamp depot bay, shared by the two
+            // horizontal 2x2 copies on that rail row.
             let cap_depot = 0.5 * cargo_items / (cargo_items / depot_ips + DEPOT_SWAP_SECS);
             let unload_ips = unload_ips_by_wagon
                 .get(&(wid, (*item).to_string()))

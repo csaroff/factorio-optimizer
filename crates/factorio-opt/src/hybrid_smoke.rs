@@ -173,99 +173,101 @@ fn insert_machine(
 }
 
 fn place_station(layout: &mut Layout, protos: &ProtoTable) {
+    // v2 contract: six dedicated single-item 1-2 pull-off stations.
+    const STATIONS: [(&str, usize); 6] = [
+        ("copper-plate", 2),
+        ("iron-plate", 2),
+        ("stone", 1),
+        ("coal", 1),
+        ("steel-plate", 1),
+        ("space-science-pack", 1),
+    ];
     let w = layout.width;
     let h = layout.height;
-    let mut site = None;
-    'outer: for y_main in (4..h - 8).step_by(2).rev() {
-        if !Rect::new(0, y_main, w, 2)
-            .tiles()
-            .all(|(tx, ty)| !occupied(layout, protos, tx, ty))
-        {
-            continue;
-        }
-        for sx_split in (54..=w - 66).step_by(2) {
-            if Rect::new(sx_split - 1, y_main, 68, 10)
-                .tiles()
-                .all(|(tx, ty)| tx >= 0 && tx < w && ty >= 0 && ty < h && !occupied(layout, protos, tx, ty))
-            {
-                site = Some((sx_split, y_main));
-                break 'outer;
-            }
-        }
-    }
-    let Some((sx_split, y_main)) = site else { panic!("no free mainline+siding station site") };
-    let y_side = y_main + 6;
     let pid_rail = protos.id("straight-rail").unwrap();
     let pid_ca = protos.id("curved-rail-a").unwrap();
     let pid_hd = protos.id("half-diagonal-rail").unwrap();
     let pid_sig = protos.id("rail-signal").unwrap();
     let pid_csig = protos.id("rail-chain-signal").unwrap();
-
-    for rx in (0..w).step_by(2) {
-        let _ = layout.insert(protos, EntitySpec::new(pid_rail, rx, y_main, EAST));
-    }
-    let _ = layout.insert(protos, EntitySpec::new(pid_ca, sx_split + 1, y_main, 6));
-    let _ = layout.insert(protos, EntitySpec::new(pid_hd, sx_split + 8, y_main + 2, 6));
-    let _ = layout.insert(protos, EntitySpec::new(pid_hd, sx_split + 12, y_main + 4, 6));
-    let _ = layout.insert(protos, EntitySpec::new(pid_ca, sx_split + 15, y_side, 14));
-    for rx in (sx_split + 20..=sx_split + 44).step_by(2) {
-        let _ = layout.insert(protos, EntitySpec::new(pid_rail, rx, y_side, EAST));
-    }
-    let _ = layout.insert(protos, EntitySpec::new(pid_ca, sx_split + 45, y_side, 4));
-    let _ = layout.insert(protos, EntitySpec::new(pid_hd, sx_split + 52, y_main + 4, 4));
-    let _ = layout.insert(protos, EntitySpec::new(pid_hd, sx_split + 56, y_main + 2, 4));
-    let _ = layout.insert(protos, EntitySpec::new(pid_ca, sx_split + 59, y_main, 12));
-
-    let x = sx_split + 20;
-    let stop = layout
-        .insert(
-            protos,
-            EntitySpec::new(protos.id("train-stop").unwrap(), x + 22, y_side + 2, EAST),
-        )
-        .unwrap();
-    layout.logistics_mut(stop).station = Some("Nauvis imports".into());
-
-    let _ = layout.insert(protos, EntitySpec::new(pid_csig, sx_split - 1, y_main + 2, 12));
-    let _ = layout.insert(protos, EntitySpec::new(pid_sig, sx_split + 20, y_main + 2, 12));
-    let _ = layout.insert(protos, EntitySpec::new(pid_csig, sx_split + 44, y_main + 2, 12));
-    let _ = layout.insert(protos, EntitySpec::new(pid_sig, sx_split + 65, y_main + 2, 12));
-    let _ = layout.insert(protos, EntitySpec::new(pid_sig, x + 1, y_side + 2, 12));
-    let _ = layout.insert(protos, EntitySpec::new(pid_csig, x + 24, y_side + 2, 12));
-
-    for (dx, items, arms) in [
-        (10, &["iron-plate", "copper-plate", "steel-plate"][..], &["iron-plate", "iron-plate", "copper-plate", "copper-plate", "steel-plate"][..]),
-        (3, &["coal", "stone", "space-science-pack"][..], &["coal", "stone", "space-science-pack"][..]),
-    ] {
-        let wagon = layout
-            .insert(
-                protos,
-                EntitySpec::new(protos.id("cargo-wagon").unwrap(), x + dx, y_side, EAST),
-            )
-            .unwrap();
-        for &item in items {
-            let weight = match item {
-                "copper-plate" => 100,
-                "iron-plate" => 70,
-                "steel-plate" => 20,
-                _ => 100,
-            };
-            layout.logistics_mut(wagon).cargo.push((item.into(), weight));
+    let mut sites = Vec::new();
+    for y_main in (4..h - 8).step_by(2).rev() {
+        if sites.len() >= STATIONS.len() {
+            break;
         }
-        for (i, &item) in arms.iter().enumerate() {
-            let px = x + dx + i as i32;
-            let arm = layout
-                .insert(
-                    protos,
-                    EntitySpec::new(protos.id("bulk-inserter").unwrap(), px, y_side - 1, 8),
-                )
+        if sites.iter().any(|&(_, y): &(i32, i32)| (y - y_main).abs() < 10) {
+            continue;
+        }
+        if !Rect::new(0, y_main, w, 2).tiles().all(|(tx, ty)| !occupied(layout, protos, tx, ty)) {
+            continue;
+        }
+        let mut row = Vec::new();
+        let mut sx = 22;
+        while sx <= w - 66 {
+            if Rect::new(sx - 1, y_main, 68, 10)
+                .tiles()
+                .all(|(tx, ty)| tx >= 0 && tx < w && ty >= 0 && ty < h && !occupied(layout, protos, tx, ty))
+            {
+                row.push(sx);
+                sx += 70;
+            } else {
+                sx += 2;
+            }
+        }
+        if row.is_empty() {
+            continue;
+        }
+        for rx in (0..w).step_by(2) {
+            let _ = layout.insert(protos, EntitySpec::new(pid_rail, rx, y_main, EAST));
+        }
+        for sx in row {
+            if sites.len() < STATIONS.len() {
+                sites.push((sx, y_main));
+            }
+        }
+    }
+    assert_eq!(sites.len(), STATIONS.len(), "no room for six single-item stations");
+    for (&(sx_split, y_main), &(item, arms)) in sites.iter().zip(STATIONS.iter()) {
+        let y_side = y_main + 6;
+        let _ = layout.insert(protos, EntitySpec::new(pid_ca, sx_split + 1, y_main, 6));
+        let _ = layout.insert(protos, EntitySpec::new(pid_hd, sx_split + 8, y_main + 2, 6));
+        let _ = layout.insert(protos, EntitySpec::new(pid_hd, sx_split + 12, y_main + 4, 6));
+        let _ = layout.insert(protos, EntitySpec::new(pid_ca, sx_split + 15, y_side, 14));
+        for rx in (sx_split + 20..=sx_split + 44).step_by(2) {
+            let _ = layout.insert(protos, EntitySpec::new(pid_rail, rx, y_side, EAST));
+        }
+        let _ = layout.insert(protos, EntitySpec::new(pid_ca, sx_split + 45, y_side, 4));
+        let _ = layout.insert(protos, EntitySpec::new(pid_hd, sx_split + 52, y_main + 4, 4));
+        let _ = layout.insert(protos, EntitySpec::new(pid_hd, sx_split + 56, y_main + 2, 4));
+        let _ = layout.insert(protos, EntitySpec::new(pid_ca, sx_split + 59, y_main, 12));
+
+        let x = sx_split + 20;
+        let stop = layout
+            .insert(protos, EntitySpec::new(protos.id("train-stop").unwrap(), x + 22, y_side + 2, EAST))
+            .unwrap();
+        layout.logistics_mut(stop).station = Some(format!("Nauvis {item}"));
+
+        let _ = layout.insert(protos, EntitySpec::new(pid_csig, sx_split - 1, y_main + 2, 12));
+        let _ = layout.insert(protos, EntitySpec::new(pid_sig, sx_split + 20, y_main + 2, 12));
+        let _ = layout.insert(protos, EntitySpec::new(pid_csig, sx_split + 44, y_main + 2, 12));
+        let _ = layout.insert(protos, EntitySpec::new(pid_sig, sx_split + 65, y_main + 2, 12));
+        let _ = layout.insert(protos, EntitySpec::new(pid_sig, x + 1, y_side + 2, 12));
+        let _ = layout.insert(protos, EntitySpec::new(pid_csig, x + 24, y_side + 2, 12));
+
+        for dx in [10, 3] {
+            let wagon = layout
+                .insert(protos, EntitySpec::new(protos.id("cargo-wagon").unwrap(), x + dx, y_side, EAST))
                 .unwrap();
-            layout.logistics_mut(arm).filters.push(item.into());
-            layout
-                .insert(
-                    protos,
-                    EntitySpec::new(protos.id("passive-provider-chest").unwrap(), px, y_side - 2, NORTH),
-                )
-                .unwrap();
+            layout.logistics_mut(wagon).cargo.push((item.into(), 100));
+            for i in 0..arms {
+                let px = x + dx + i as i32;
+                let arm = layout
+                    .insert(protos, EntitySpec::new(protos.id("bulk-inserter").unwrap(), px, y_side - 1, 8))
+                    .unwrap();
+                layout.logistics_mut(arm).filters.push(item.into());
+                layout
+                    .insert(protos, EntitySpec::new(protos.id("passive-provider-chest").unwrap(), px, y_side - 2, NORTH))
+                    .unwrap();
+            }
         }
     }
 }

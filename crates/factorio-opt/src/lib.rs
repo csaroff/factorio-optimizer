@@ -226,7 +226,7 @@ mod tests {
         // The space pack is a tiny fraction of total throughput, but research stops without it.
         let mut broken = out.layout.clone();
         let wagons: Vec<_> = broken.ids().filter(|&id| protos.get(broken.proto(id)).name == "cargo-wagon").collect();
-        assert_eq!(wagons.len(), 2);
+        assert_eq!(wagons.len(), 12);
         for id in wagons {
             broken.remove(id).unwrap();
         }

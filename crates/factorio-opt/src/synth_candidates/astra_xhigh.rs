@@ -19,6 +19,7 @@ pub struct Candidate;
 mod tests {
     use super::*;
     #[test]
+    #[ignore = "v1 mixed-cargo contract archive"]
     fn a_cold_start_finds_a_stampable_tradeoff() {
         let catalog = factorio_data::Catalog::load(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/catalog.json"),

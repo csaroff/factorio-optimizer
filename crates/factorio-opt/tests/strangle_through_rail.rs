@@ -35,59 +35,35 @@ fn load_env() -> (Catalog, ProtoTable, RecipeIndex) {
     (catalog, protos, recipes)
 }
 
-/// Helper: strip any `straight-rail` tiles outside the 24-tile stop stub `[sx-22..=sx]`
-/// and remove all `rail-signal`s so the layout represents a dead-end parked dock.
-fn make_dead_end_station(layout: &Layout, protos: &ProtoTable) -> Layout {
-    let mut out = Layout::new(layout.width, layout.height);
-    let stop = layout
-        .ids()
-        .find(|&id| protos.get(layout.proto(id)).name == "train-stop")
-        .expect("layout must have a train-stop");
-    let (sx, sy) = layout.pos(stop);
-    let ry = sy - 2;
+const INLINE_ITEMS: [(&str, usize); 6] = [
+    ("copper-plate", 2),
+    ("iron-plate", 2),
+    ("stone", 1),
+    ("coal", 1),
+    ("steel-plate", 1),
+    ("space-science-pack", 1),
+];
+const RY: i32 = 150;
 
-    for id in layout.ids() {
-        let name = protos.get(layout.proto(id)).name.as_str();
-        let (x, y) = layout.pos(id);
-        if name == "rail-signal" || name == "rail-chain-signal" {
-            continue;
-        }
-        if name == "straight-rail" && y == ry && (x < sx - 22 || x > sx) {
-            continue;
-        }
-        let mut spec = EntitySpec::new(layout.proto(id), x, y, layout.dir(id));
-        if let Some(r) = layout.recipe(id) {
-            spec = spec.with_recipe(r);
-        }
-        let mods: Vec<_> = layout.modules(id).iter().collect();
-        if !mods.is_empty() {
-            spec = spec.with_modules(&mods);
-        }
-        let new_id = out.insert(protos, spec).expect("clone entity");
-        *out.logistics_mut(new_id) = layout.logistics(id).clone();
-    }
-    out
+fn stop_xs(layout: &Layout, protos: &ProtoTable) -> Vec<i32> {
+    let mut xs: Vec<i32> = layout
+        .ids()
+        .filter(|&id| protos.get(layout.proto(id)).name == "train-stop")
+        .map(|id| layout.pos(id).0)
+        .collect();
+    xs.sort();
+    xs
 }
 
-/// Helper: extend the existing eastbound station's track edge-to-edge along its
-/// rail row `ry` (clearing only nothing—expects an unobstructed row) and optionally
-/// place rear + exit eastbound `rail-signal`s (`dir = WEST`, `y = ry + 2`).
-fn make_through_rail_station(layout: &Layout, protos: &ProtoTable, with_signals: bool) -> Layout {
+/// Rebuild the routed layout's mainline row: `full` lays an edge-to-edge rail
+/// (otherwise only each stop's 24-tile stub), `signals` brackets every stop.
+fn rebuild_row(layout: &Layout, protos: &ProtoTable, full: bool, signals: bool) -> Layout {
+    let xs = stop_xs(layout, protos);
     let mut out = Layout::new(layout.width, layout.height);
-    let stop = layout
-        .ids()
-        .find(|&id| protos.get(layout.proto(id)).name == "train-stop")
-        .expect("layout must have a train-stop");
-    let (sx, sy) = layout.pos(stop);
-    let ry = sy - 2;
-
     for id in layout.ids() {
         let name = protos.get(layout.proto(id)).name.as_str();
         let (x, y) = layout.pos(id);
-        if name == "rail-signal" || name == "rail-chain-signal" {
-            continue;
-        }
-        if name == "straight-rail" && y == ry {
+        if name == "rail-signal" || name == "rail-chain-signal" || (name == "straight-rail" && y == RY) {
             continue;
         }
         let mut spec = EntitySpec::new(layout.proto(id), x, y, layout.dir(id));
@@ -101,110 +77,84 @@ fn make_through_rail_station(layout: &Layout, protos: &ProtoTable, with_signals:
         let new_id = out.insert(protos, spec).expect("clone entity");
         *out.logistics_mut(new_id) = layout.logistics(id).clone();
     }
-
     let pid_rail = protos.id("straight-rail").unwrap();
     for x in (0..out.width).step_by(2) {
-        out.insert(protos, EntitySpec::new(pid_rail, x, ry, EAST))
-            .expect("through-rail corridor must be clear edge-to-edge");
+        if full || xs.iter().any(|&sx| x >= sx - 22 && x <= sx) {
+            out.insert(protos, EntitySpec::new(pid_rail, x, RY, EAST)).expect("rail row clear");
+        }
     }
-
-    if with_signals {
+    if signals {
         let pid_sig = protos.id("rail-signal").unwrap();
-        // Right-hand side of eastbound track is south (y = ry + 2 = sy), facing WEST (dir 12).
-        out.insert(protos, EntitySpec::new(pid_sig, sx - 21, sy, WEST))
-            .expect("place rear eastbound rail-signal");
-        out.insert(protos, EntitySpec::new(pid_sig, sx + 2, sy, WEST))
-            .expect("place exit eastbound rail-signal");
+        for &sx in &xs {
+            // Right-hand side of the eastbound track (south), facing WEST.
+            out.insert(protos, EntitySpec::new(pid_sig, sx - 21, RY + 2, WEST)).expect("rear signal");
+            out.insert(protos, EntitySpec::new(pid_sig, sx + 2, RY + 2, WEST)).expect("exit signal");
+        }
     }
-
     out
 }
 
-/// Build a routed baseline factory whose station sits on an unobstructed row at the
-/// bottom of the 144x144 grid so we can toggle dead-end vs through-rail cleanly.
+/// Routed baseline whose six single-item stations sit inline and serial on
+/// one mainline below the machines: `===[Copper]==[Iron]==[Stone]==[Coal]==[Steel]==[Space]==`.
 fn build_routed_baseline(catalog: &Catalog, protos: &ProtoTable, recipes: &RecipeIndex) -> Layout {
-    let mut seed = baseline::seed(catalog, protos, recipes);
-    // Pre-place an eastbound station near the bottom open corridor (y = 134, stop at x = 72)
-    // so both dead-end and through-rail variants have an unobstructed corridor.
+    let src = baseline::seed(catalog, protos, recipes);
+    // Widen by four tiles so the sixth stop stays clear of the east stamp edge.
+    let mut seed = Layout::new(148, src.height);
+    for id in src.ids() {
+        let (x, y) = src.pos(id);
+        let mut spec = EntitySpec::new(src.proto(id), x, y, src.dir(id));
+        if let Some(r) = src.recipe(id) {
+            spec = spec.with_recipe(r);
+        }
+        let mods: Vec<_> = src.modules(id).iter().collect();
+        if !mods.is_empty() {
+            spec = spec.with_modules(&mods);
+        }
+        seed.insert(protos, spec).unwrap();
+    }
     let pid_rail = protos.id("straight-rail").unwrap();
     let pid_stop = protos.id("train-stop").unwrap();
     let pid_wagon = protos.id("cargo-wagon").unwrap();
     let pid_arm = protos.id("bulk-inserter").unwrap();
     let pid_chest = protos.id("passive-provider-chest").unwrap();
-    let ry = 132i32;
-    let sx = 72i32;
-    for dx in (0..=22).step_by(2) {
-        seed.insert(protos, EntitySpec::new(pid_rail, sx - dx, ry, EAST))
-            .expect("place rail stub");
+    for x in (0..seed.width).step_by(2) {
+        seed.insert(protos, EntitySpec::new(pid_rail, x, RY, EAST)).unwrap();
     }
-    let stop = seed
-        .insert(protos, EntitySpec::new(pid_stop, sx, ry + 2, EAST))
-        .expect("place train-stop");
-    seed.logistics_mut(stop).station = Some("Nauvis imports".into());
-    for (dx, items, arms) in [
-        (
-            12,
-            &[("iron-plate", 70u32), ("copper-plate", 100), ("steel-plate", 20)][..],
-            &["iron-plate", "iron-plate", "copper-plate", "copper-plate", "steel-plate"][..],
-        ),
-        (
-            19,
-            &[("coal", 100u32), ("stone", 100), ("space-science-pack", 100)][..],
-            &["coal", "stone", "space-science-pack"][..],
-        ),
-    ] {
-        let w = seed
-            .insert(protos, EntitySpec::new(pid_wagon, sx - dx, ry, EAST))
-            .expect("place cargo-wagon");
-        for &(item, weight) in items {
-            seed.logistics_mut(w).cargo.push((item.into(), weight));
-        }
-        for (i, &item) in arms.iter().enumerate() {
-            let px = sx - dx + i as i32;
-            let arm = seed
-                .insert(protos, EntitySpec::new(pid_arm, px, ry - 1, 8))
-                .expect("place wagon unload arm");
-            seed.logistics_mut(arm).filters.push(item.into());
-            seed.insert(protos, EntitySpec::new(pid_chest, px, ry - 2, 0))
-                .expect("place wagon unload chest");
+    for (i, &(item, arms)) in INLINE_ITEMS.iter().enumerate() {
+        let sx = 22 + 24 * i as i32;
+        let stop = seed.insert(protos, EntitySpec::new(pid_stop, sx, RY + 2, EAST)).unwrap();
+        seed.logistics_mut(stop).station = Some(format!("Nauvis {item}"));
+        for dx in [12, 19] {
+            let w = seed.insert(protos, EntitySpec::new(pid_wagon, sx - dx, RY, EAST)).unwrap();
+            seed.logistics_mut(w).cargo.push((item.into(), 100));
+            for a in 0..arms {
+                let px = sx - dx + a as i32;
+                let arm = seed.insert(protos, EntitySpec::new(pid_arm, px, RY - 1, 8)).unwrap();
+                seed.logistics_mut(arm).filters.push(item.into());
+                seed.insert(protos, EntitySpec::new(pid_chest, px, RY - 2, 0)).unwrap();
+            }
         }
     }
-    let (problem, _) = build_routing_problem_for_layout(
-        &seed,
-        catalog,
-        protos,
-        recipes,
-        AllowedModes::default(),
-    )
-    .expect("complete production chain");
-    ProductionRouter.route(&problem).layout
+    let (problem, _) =
+        build_routing_problem_for_layout(&seed, catalog, protos, recipes, AllowedModes::default())
+            .expect("complete production chain");
+    rebuild_row(&ProductionRouter.route(&problem).layout, protos, true, true)
+}
+
+fn grade(label: &str, layout: &Layout) -> Vec<String> {
+    let (catalog, protos, recipes) = load_env();
+    verify_and_evaluate_factory(label, layout, &catalog, &protos, &recipes, DEFAULT_MIN_SPM).violations
 }
 
 #[test]
 fn dead_end_train_station_is_rejected() {
     let (catalog, protos, recipes) = load_env();
     let routed = build_routed_baseline(&catalog, &protos, &recipes);
-    let dead_end = make_dead_end_station(&routed, &protos);
-
-    let g = verify_and_evaluate_factory(
-        "dead_end_station",
-        &dead_end,
-        &catalog,
-        &protos,
-        &recipes,
-        DEFAULT_MIN_SPM,
-    );
+    // Only 24-tile stubs under each parked consist: no train can enter or leave.
+    let v = grade("dead_end_station", &rebuild_row(&routed, &protos, false, true));
     assert!(
-        !g.valid,
-        "a 24-tile dead-end train stub where no train can enter or leave must be rejected, got valid=true (spm={:.1})",
-        g.effective_spm
-    );
-    assert!(
-        g.violations
-            .iter()
-            .any(|v| v.contains("through_rail") || v.contains("incomplete_train_track")),
-        "expected a through-rail violation, got: {:?}",
-        g.violations
+        v.iter().any(|v| v.contains("through_rail") || v.contains("incomplete_train_track")),
+        "expected a through-rail violation, got: {v:?}"
     );
 }
 
@@ -212,85 +162,139 @@ fn dead_end_train_station_is_rejected() {
 fn unsignaled_through_rail_station_is_rejected() {
     let (catalog, protos, recipes) = load_env();
     let routed = build_routed_baseline(&catalog, &protos, &recipes);
-    let unsignaled = make_through_rail_station(&routed, &protos, false);
+    let v = grade("unsignaled", &rebuild_row(&routed, &protos, true, false));
+    assert!(v.iter().any(|v| v.contains("rail_signal")), "expected a rail-signal violation, got: {v:?}");
+}
 
-    let g = verify_and_evaluate_factory(
-        "unsignaled_through_rail",
-        &unsignaled,
-        &catalog,
-        &protos,
-        &recipes,
-        DEFAULT_MIN_SPM,
-    );
+#[test]
+fn inline_serial_six_stop_mainline_is_legal_but_capped_by_serial_blocking() {
+    let (catalog, protos, recipes) = load_env();
+    let routed = build_routed_baseline(&catalog, &protos, &recipes);
+    assert_eq!(stop_xs(&routed, &protos).len(), 6);
+    // The topology itself is legal under Option C: no rail or cargo violation.
+    // But six stops parked on one mainline block each other (1/12 duty), so the
+    // 20 copper/s demand of a 30.8 SPM factory cannot be met on this geometry.
+    let v = grade("inline_serial", &routed);
+    assert!(!v.is_empty(), "expected the serial duty cycle to cap copper");
     assert!(
-        !g.valid,
-        "a through-rail station without entry/exit rail-signals must be rejected so 2x2 trains cannot deadlock"
-    );
-    assert!(
-        g.violations.iter().any(|v| v.contains("rail_signal")),
-        "expected a rail-signal violation, got: {:?}",
-        g.violations
+        v.iter().all(|v| v.starts_with("train_depot_throughput_exceeded")),
+        "inline serial stops must only fail on throughput, got: {v:?}"
     );
 }
 
 #[test]
-fn signaled_through_rail_station_is_accepted() {
+fn mixed_item_wagon_is_rejected() {
     let (catalog, protos, recipes) = load_env();
-    let routed = build_routed_baseline(&catalog, &protos, &recipes);
-    let signaled = make_through_rail_station(&routed, &protos, true);
-
-    let g = verify_and_evaluate_factory(
-        "signaled_through_rail",
-        &signaled,
-        &catalog,
-        &protos,
-        &recipes,
-        DEFAULT_MIN_SPM,
-    );
-    assert!(
-        g.valid,
-        "a properly signaled edge-to-edge through-rail 7-science factory must pass, got violations: {:?}",
-        g.violations
-    );
-    assert!(g.effective_spm >= DEFAULT_MIN_SPM);
+    let mut layout = build_routed_baseline(&catalog, &protos, &recipes);
+    let wagon = layout.ids().find(|&id| protos.get(layout.proto(id)).name == "cargo-wagon").unwrap();
+    layout.logistics_mut(wagon).cargo.push(("coal".into(), 100));
+    let v = grade("mixed_wagon", &layout);
+    assert!(v.iter().any(|v| v.starts_with("mixed_cargo_wagon")), "got: {v:?}");
 }
 
 #[test]
-fn undersized_wagon_slot_allocation_triggers_train_throughput_violation() {
+fn mixed_item_station_is_rejected() {
     let (catalog, protos, recipes) = load_env();
-    let routed = build_routed_baseline(&catalog, &protos, &recipes);
-    let mut signaled = make_through_rail_station(&routed, &protos, true);
+    let mut layout = build_routed_baseline(&catalog, &protos, &recipes);
+    // The front wagon of the copper stop now carries iron: each wagon is pure,
+    // but the stop serves two items, which the v2 contract forbids.
+    let sx = stop_xs(&layout, &protos)[0];
+    let front = layout
+        .ids()
+        .find(|&id| protos.get(layout.proto(id)).name == "cargo-wagon" && layout.pos(id) == (sx - 12, RY))
+        .unwrap();
+    layout.logistics_mut(front).cargo = vec![("iron-plate".into(), 100)];
+    let v = grade("mixed_station", &layout);
+    assert!(v.iter().any(|v| v == "mixed_cargo_station"), "got: {v:?}");
+}
 
-    // Shrink copper-plate's cargo weight to the minimum legal value (16) while
-    // iron/steel stay at 100, leaving copper with only 3 of 40 wagon slots
-    // (~300 plates per train -> swap/depot ceiling well below 30.8 SPM demand).
-    for id in signaled.ids().collect::<Vec<_>>() {
-        if protos.get(signaled.proto(id)).name == "cargo-wagon" {
-            for (item, weight) in &mut signaled.logistics_mut(id).cargo {
-                if item == "copper-plate" {
-                    *weight = 16;
-                }
-            }
+#[test]
+fn baseline_pull_off_sidings_pass_v2() {
+    let (catalog, protos, recipes) = load_env();
+    let seed = baseline::seed(&catalog, &protos, &recipes);
+    let (problem, _) =
+        build_routing_problem_for_layout(&seed, &catalog, &protos, &recipes, AllowedModes::default()).unwrap();
+    let routed = ProductionRouter.route(&problem).layout;
+    // Six dedicated single-item stations, each on its own pull-off siding.
+    assert_eq!(stop_xs(&routed, &protos).len(), 6);
+    let v = grade("baseline", &routed);
+    assert!(v.is_empty(), "got: {v:?}");
+}
+
+/// Routed baseline whose six stations each sit on a `ry + 6` pull-off siding.
+fn routed_pull_off_baseline(catalog: &Catalog, protos: &ProtoTable, recipes: &RecipeIndex) -> Layout {
+    let seed = baseline::seed(catalog, protos, recipes);
+    let (problem, _) =
+        build_routing_problem_for_layout(&seed, catalog, protos, recipes, AllowedModes::default()).unwrap();
+    ProductionRouter.route(&problem).layout
+}
+
+/// Drop the south-west station one more rung, to `ry + 12`: its stop, consist,
+/// loaders and siding signals move down six tiles onto a fresh rail rung. The
+/// `ry + 6` siding stays in place as the ladder's middle rung. With
+/// `keep_merge = false`, the `ry + 6` rung also loses its east merge curve, so
+/// the new rung becomes a dead-end stub.
+fn drop_station_one_rung(layout: &Layout, protos: &ProtoTable, keep_merge: bool) -> Layout {
+    let stop = layout
+        .ids()
+        .filter(|&id| protos.get(layout.proto(id)).name == "train-stop")
+        .max_by_key(|&id| (layout.pos(id).1, -layout.pos(id).0))
+        .unwrap();
+    let (sx, sy) = layout.pos(stop);
+    let y_side = sy - 2;
+    let moved = |name: &str, (x, y): (i32, i32)| {
+        !name.contains("rail") || name.contains("signal")
+    } && x >= sx - 25 && x <= sx + 2 && (y_side - 3..=y_side + 3).contains(&y);
+    let mut out = Layout::new(layout.width, layout.height);
+    for id in layout.ids() {
+        let name = protos.get(layout.proto(id)).name.as_str();
+        let (x, mut y) = layout.pos(id);
+        if !keep_merge && name == "curved-rail-a" && y == y_side && x > sx {
+            continue;
         }
+        if moved(name, (x, y)) {
+            y += 6;
+        }
+        let mut spec = EntitySpec::new(layout.proto(id), x, y, layout.dir(id));
+        if let Some(r) = layout.recipe(id) {
+            spec = spec.with_recipe(r);
+        }
+        let mods: Vec<_> = layout.modules(id).iter().collect();
+        if !mods.is_empty() {
+            spec = spec.with_modules(&mods);
+        }
+        let new_id = out.insert(protos, spec).expect("ladder rung clear");
+        *out.logistics_mut(new_id) = layout.logistics(id).clone();
     }
+    let pid_rail = protos.id("straight-rail").unwrap();
+    for x in (sx - 22..=sx + 2).step_by(2) {
+        out.insert(protos, EntitySpec::new(pid_rail, x, y_side + 6, EAST)).expect("rung rail clear");
+    }
+    out
+}
 
-    let g = verify_and_evaluate_factory(
-        "starved_wagon_slots",
-        &signaled,
-        &catalog,
-        &protos,
-        &recipes,
-        DEFAULT_MIN_SPM,
-    );
-    assert!(
-        !g.valid,
-        "a wagon with too few copper-plate slots to sustain live train turnaround must be rejected"
-    );
-    assert!(
-        g.violations
-            .iter()
-            .any(|v| v.contains("train_depot_throughput_exceeded:copper-plate")),
-        "expected train_depot_throughput_exceeded:copper-plate, got: {:?}",
-        g.violations
-    );
+#[test]
+fn pull_off_siding_off_mainline_passes_imports() {
+    let (catalog, protos, recipes) = load_env();
+    let routed = routed_pull_off_baseline(&catalog, &protos, &recipes);
+    let v = grade("pull_off", &routed);
+    assert!(!v.iter().any(|v| v.contains("through_rail")), "got: {v:?}");
+}
+
+#[test]
+fn stacked_ladder_siding_resolves_through_middle_rung() {
+    let (catalog, protos, recipes) = load_env();
+    let routed = routed_pull_off_baseline(&catalog, &protos, &recipes);
+    // ry + 12 -> ry + 6 (split and merge curves on both rungs) -> unbroken ry.
+    let v = grade("ladder", &drop_station_one_rung(&routed, &protos, true));
+    assert!(!v.iter().any(|v| v.contains("through_rail")), "got: {v:?}");
+}
+
+#[test]
+fn dead_end_ladder_stub_fails_closed() {
+    let (catalog, protos, recipes) = load_env();
+    let routed = routed_pull_off_baseline(&catalog, &protos, &recipes);
+    // Without the merge curve, trains reaching ry + 12 can never leave.
+    let v = grade("ladder_stub", &drop_station_one_rung(&routed, &protos, false));
+    assert!(v.iter().any(|v| v == "incomplete_through_rail"), "got: {v:?}");
 }

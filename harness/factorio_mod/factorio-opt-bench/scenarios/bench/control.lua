@@ -1094,11 +1094,56 @@ local function place_depot_loaders(surface, force, wagon_cx, ry, alloc)
   end
 end
 
+-- Depot bays are Factorio 2.1.25 ry + 6 pull-off sidings, the same geometry the
+-- stamped station sidings use. `split` is the (even) x of the split curve's
+-- centre on the mainline; bay 1 exits at split + 61.5 = -36.5, clear of the
+-- stamp entry, and each further bay sits DEPOT_PITCH tiles west.
+local DEPOT_PITCH = 72
+local function depot_split_x(g_idx)
+  return -98 - (g_idx - 1) * DEPOT_PITCH
+end
+
+local function clear_exact_area(surface, min_x, min_y, max_x, max_y)
+  for _, e in ipairs(surface.find_entities_filtered{ area = { { min_x, min_y }, { max_x, max_y } } }) do
+    local p = e.valid and e.position
+    if p and p.x >= min_x and p.x <= max_x and p.y >= min_y and p.y <= max_y then
+      e.destroy()
+    end
+  end
+end
+
+-- Lays one depot siding off the eastbound mainline at row `ry` and returns the
+-- depot stop x. Footprint: x in [split - 5, split + 62], y in [ry - 1, ry + 9).
+local function place_depot_siding(s, f, split, ry)
+  local y_side = ry + 6
+  s.create_entity{ name = "curved-rail-a", position = { x = split, y = ry }, direction = 6, force = f }
+  s.create_entity{ name = "half-diagonal-rail", position = { x = split + 5, y = ry + 2 }, direction = 6, force = f }
+  s.create_entity{ name = "half-diagonal-rail", position = { x = split + 9, y = ry + 4 }, direction = 6, force = f }
+  s.create_entity{ name = "curved-rail-a", position = { x = split + 14, y = y_side }, direction = 14, force = f }
+  for x = split + 17, split + 41, 2 do
+    s.create_entity{ name = "straight-rail", position = { x = x, y = y_side }, direction = 4, force = f }
+  end
+  s.create_entity{ name = "curved-rail-a", position = { x = split + 44, y = y_side }, direction = 4, force = f }
+  s.create_entity{ name = "half-diagonal-rail", position = { x = split + 49, y = ry + 4 }, direction = 4, force = f }
+  s.create_entity{ name = "half-diagonal-rail", position = { x = split + 53, y = ry + 2 }, direction = 4, force = f }
+  s.create_entity{ name = "curved-rail-a", position = { x = split + 58, y = ry }, direction = 12, force = f }
+  -- Mainline (right-hand side, y = ry + 1.5): entry chain, bypass, merge chain, exit.
+  s.create_entity{ name = "rail-chain-signal", position = { x = split - 4.5, y = ry + 1.5 }, direction = 12, force = f }
+  s.create_entity{ name = "rail-signal", position = { x = split + 16.5, y = ry + 1.5 }, direction = 12, force = f }
+  s.create_entity{ name = "rail-chain-signal", position = { x = split + 40.5, y = ry + 1.5 }, direction = 12, force = f }
+  s.create_entity{ name = "rail-signal", position = { x = split + 61.5, y = ry + 1.5 }, direction = 12, force = f }
+  -- Siding: entry signal behind the parked consist, exit chain ahead of the stop.
+  s.create_entity{ name = "rail-signal", position = { x = split + 17.5, y = y_side + 1.5 }, direction = 12, force = f }
+  s.create_entity{ name = "rail-chain-signal", position = { x = split + 40.5, y = y_side + 1.5 }, direction = 12, force = f }
+  return split + 39
+end
+
 local function setup_train_supply(surface, force, grid_w, grid_h, stamped, setup_errors)
   local east_stops = {}
   local wagon_recs = {}
   local existing_locos = {}
   local east_rail_set = {}
+  local curve_a = {}
 
   for _, rec in ipairs(stamped) do
     if rec.entity.valid then
@@ -1113,6 +1158,8 @@ local function setup_train_supply(surface, force, grid_w, grid_h, stamped, setup
         local rx = math.floor(rec.entity.position.x + 0.5)
         local ry = math.floor(rec.entity.position.y + 0.5)
         east_rail_set[rx .. ":" .. ry] = true
+      elseif n == "curved-rail-a" then
+        curve_a[#curve_a + 1] = rec.entity.position
       end
     end
   end
@@ -1146,13 +1193,36 @@ local function setup_train_supply(surface, force, grid_w, grid_h, stamped, setup
   for _, rec in ipairs(east_stops) do
     local stop = rec.entity
     local ry_stop = math.floor(stop.position.y - 2.0 + 0.5)
+    -- Walk the rail graph row by row: a siding reaches the row 6 tiles away only
+    -- through a split curve west of the consist and a merge curve east of the
+    -- stop, so inline stops, +-6 pull-offs and stacked ladders (ry +- 6k) all
+    -- resolve to their unbroken feeding mainline; dead-end stubs never do.
+    local sx = stop.position.x
+    local function bracketed(row_y)
+      local west, east = false, false
+      for _, p in ipairs(curve_a) do
+        if math.abs(p.y - row_y) < 0.6 then
+          if p.x < sx - 20 then west = true end
+          if p.x > sx then east = true end
+        end
+      end
+      return west and east
+    end
     local ry_main = nil
-    if is_full_row(ry_stop) then
-      ry_main = ry_stop
-    elseif is_full_row(ry_stop - 6) then
-      ry_main = ry_stop - 6
-    elseif is_full_row(ry_stop + 6) then
-      ry_main = ry_stop + 6
+    if is_full_row(ry_stop) then ry_main = ry_stop end
+    local seen = { [ry_stop] = true }
+    local frontier = { ry_stop }
+    local visited = 1
+    while not ry_main and #frontier > 0 and visited <= 16 do
+      local row = table.remove(frontier)
+      for _, nxt in ipairs({ row - 6, row + 6 }) do
+        if not seen[nxt] and bracketed(nxt) then
+          seen[nxt] = true
+          visited = visited + 1
+          if is_full_row(nxt) then ry_main = nxt break end
+          frontier[#frontier + 1] = nxt
+        end
+      end
     end
     if not ry_main then
       add_error(setup_errors, string.format(
@@ -1206,6 +1276,23 @@ local function setup_train_supply(surface, force, grid_w, grid_h, stamped, setup
     end
   end
 
+  -- Generate and tile the off-stamp yard before laying it out: six staggered
+  -- bays on one mainline push the outermost loop to x ~ -500, beyond the area
+  -- build_and_run prepares. Only far-west ground is cleared, so the external
+  -- power feeder and fluid supply placed earlier are never touched.
+  if #row_ys > 0 then
+    local outer = #row_ys - 1
+    local min_x = depot_split_x(max_n_groups) - 21 - outer * 10 - 40
+    local max_x = (math.floor(grid_w / 2) * 2 + 1) + 16 + outer * 10 + 40
+    local max_y = (math.floor(grid_h / 2) * 2 + 1) + 32 + outer * 10 + 30
+    local min_y = row_ys[1] - 40
+    generate_area(surface, min_x, min_y, max_x, max_y)
+    clear_exact_area(surface, min_x, min_y, -60, max_y)
+    set_lab_tiles(surface, min_x, min_y, -10, max_y)
+    set_lab_tiles(surface, grid_w + 10, min_y, max_x, max_y)
+    set_lab_tiles(surface, -10, grid_h + 10, grid_w + 10, max_y)
+  end
+
   for idx, ry in ipairs(row_ys) do
     local row_idx = idx - 1
     -- Nest clockwise bottom-return loops concentrically: higher rows (smaller y)
@@ -1216,10 +1303,8 @@ local function setup_train_supply(surface, force, grid_w, grid_h, stamped, setup
     local group_keys = row_group_keys[ry]
 
     local n_groups = #group_keys
-    local depot_spacing = 32
-    local first_depot_x = -35
     local stage_x = -11
-    local x_left = -89 - (max_n_groups - 1) * depot_spacing - nest * 10
+    local x_left = depot_split_x(max_n_groups) - 21 - nest * 10
     local x_right = (math.floor(grid_w / 2) * 2 + 1) + 16 + nest * 10
     local y_bot = (math.floor(grid_h / 2) * 2 + 1) + 32 + nest * 10
 
@@ -1332,36 +1417,52 @@ local function setup_train_supply(surface, force, grid_w, grid_h, stamped, setup
         end
       end
 
+      -- v2 contract: every wagon and every station carries exactly one item.
+      local w1_list = map_to_manifest(w1_manifest_map)
+      local w2_list = map_to_manifest(w2_manifest_map)
+      if #w1_list > 1 or #w2_list > 1 then
+        add_error(setup_errors, string.format("mixed_cargo_wagon at station %s row=%d", in_name, ry))
+        goto continue_group
+      end
+      if #w1_list == 1 and #w2_list == 1 and w1_list[1].name ~= w2_list[1].name then
+        add_error(setup_errors, string.format(
+          "mixed_cargo_station at station %s row=%d (%s/%s)", in_name, ry, w1_list[1].name, w2_list[1].name
+        ))
+        goto continue_group
+      end
       local w1_alloc = allocate_wagon_slots(map_to_manifest(w1_manifest_map), 40)
       local w2_alloc = allocate_wagon_slots(map_to_manifest(w2_manifest_map), 40)
-      local depot_x = first_depot_x - (g_idx - 1) * depot_spacing
-
-      -- Off-stamp Loading Depot bay (no trains_limit so returning trains never deadlock).
-      local depot = surface.create_entity{ name = "train-stop", position = { x = depot_x, y = ry + 2 }, direction = 4, force = force }
+      -- Off-stamp Loading Depot bay on its own ry + 6 pull-off siding, so a full
+      -- train waiting for a free stamp stop never blocks the mainline. Every
+      -- entity stays inside [ry - 1, ry + 9): baseline mainlines are 10 apart.
+      local split = depot_split_x(g_idx)
+      local y_side = ry + 6
+      local depot_x = place_depot_siding(surface, force, split, ry)
+      local depot = surface.create_entity{ name = "train-stop", position = { x = depot_x, y = y_side + 2 }, direction = 4, force = force }
       if depot then
         pcall(function() depot.backer_name = depot_name end)
-      end
-      surface.create_entity{ name = "rail-signal", position = { x = depot_x - 21.5, y = ry + 1.5 }, direction = 12, force = force }
-      surface.create_entity{ name = "rail-signal", position = { x = depot_x + 2.5, y = ry + 1.5 }, direction = 12, force = force }
-      if g_idx == n_groups then
-        surface.create_entity{ name = "rail-signal", position = { x = depot_x - 45.5, y = ry + 1.5 }, direction = 12, force = force }
+      else
+        add_error(setup_errors, string.format("failed to create depot stop %s at (%.1f,%.1f)", depot_name, depot_x, y_side + 2))
       end
 
-      -- Depot cargo loaders + locomotive nuclear-fuel loader.
-      place_depot_loaders(surface, force, depot_x - 10, ry, w1_alloc)
-      place_depot_loaders(surface, force, depot_x - 17, ry, w2_alloc)
-      local fuel_ch = surface.create_entity{ name = "infinity-chest", position = { x = depot_x - 2.5, y = ry - 2.5 }, force = force }
+      -- Depot cargo loaders (rows ry+3..ry+5 north, ry+7..ry+9 south) + fuel loader.
+      place_depot_loaders(surface, force, depot_x - 10, y_side, w1_alloc)
+      place_depot_loaders(surface, force, depot_x - 17, y_side, w2_alloc)
+      local fuel_ch = surface.create_entity{ name = "infinity-chest", position = { x = depot_x - 2.5, y = y_side - 2.5 }, force = force }
       if fuel_ch then
         pcall(function()
           fuel_ch.set_infinity_container_filter(1, { name = "nuclear-fuel", count = 10, mode = "at-least" })
         end)
       end
-      surface.create_entity{ name = "bulk-inserter", position = { x = depot_x - 2.5, y = ry - 1.5 }, direction = 0, force = force }
+      surface.create_entity{ name = "bulk-inserter", position = { x = depot_x - 2.5, y = y_side - 1.5 }, direction = 0, force = force }
 
-      -- Dedicated isolated off-stamp power for this Loading Depot bay.
+      -- Dedicated isolated power in the 2-tile gap between the mainline and the
+      -- north loader chests (y in [ry + 1, ry + 3)). The substation's 18x18 area
+      -- spans x [split + 19, split + 37], covering every loader
+      -- (split + 20.5 .. split + 30.5), the fuel arm (split + 36.5) and the EII.
       local dep_eii = surface.create_entity{
         name = "electric-energy-interface",
-        position = { x = depot_x - 14, y = ry - 7 },
+        position = { x = split + 33, y = ry + 2 },
         force = force,
       }
       if dep_eii then
@@ -1370,50 +1471,29 @@ local function setup_train_supply(surface, force, grid_w, grid_h, stamped, setup
           dep_eii.power_production = 1e10
         end)
       end
-      local dep_sub = surface.create_entity{ name = "substation", position = { x = depot_x - 11, y = ry - 5 }, force = force }
+      local dep_sub = surface.create_entity{ name = "substation", position = { x = split + 28, y = ry + 2 }, force = force }
       if dep_sub then
         pcall(function() dep_sub.disconnect_neighbour() end)
       end
 
-      -- Automatic train schedule for this station group.
-      local unload_conds = {}
-      local seen_item = {}
-      for _, alloc in ipairs({ w1_alloc, w2_alloc }) do
-        for _, a in ipairs(alloc) do
-          if not seen_item[a.name] then
-            seen_item[a.name] = true
-            unload_conds[#unload_conds + 1] = {
-              type = "item_count",
-              compare_type = "or",
-              condition = {
-                first_signal = { type = "item", name = a.name },
-                comparator = "=",
-                constant = 0,
-              },
-            }
-          end
-        end
-      end
-      if #unload_conds == 0 then
-        unload_conds = { { type = "empty", compare_type = "and" } }
-      end
+      -- Automatic train schedule: single-item stations unload until empty,
+      -- the depot bay refills until full.
       local sched = {
         current = 2,
         records = {
           { station = depot_name, wait_conditions = { { type = "full", compare_type = "and" } } },
-          { station = in_name, wait_conditions = unload_conds },
+          { station = in_name, wait_conditions = { { type = "empty", compare_type = "and" } } },
         },
       }
 
-      -- Spawn one full automatic 1-2 train at each stop in this group plus depot/stage reserve.
+      -- Spawn one full automatic 1-2 train at each stop in this group plus one
+      -- reserve parked on the depot siding. No reserve waits on the mainline: a
+      -- train idling there for a stop slot would block the depot exit merge.
       local spawn_pts = {}
       for i = #g_stops, 1, -1 do
         spawn_pts[#spawn_pts + 1] = { x = g_stops[i].rec.entity.position.x, y = g_stops[i].ry_stop }
       end
-      if g_idx == 1 then
-        spawn_pts[#spawn_pts + 1] = { x = stage_x, y = ry }
-      end
-      spawn_pts[#spawn_pts + 1] = { x = depot_x, y = ry }
+      spawn_pts[#spawn_pts + 1] = { x = depot_x, y = y_side }
 
       for _, pt in ipairs(spawn_pts) do
         local loco = surface.create_entity{ name = "locomotive", position = { x = pt.x - 3.0, y = pt.y }, direction = 4, force = force }
@@ -1441,6 +1521,7 @@ local function setup_train_supply(surface, force, grid_w, grid_h, stamped, setup
           ))
         end
       end
+      ::continue_group::
     end
   end
 
